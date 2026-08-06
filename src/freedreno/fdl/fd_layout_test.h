@@ -11,6 +11,7 @@ struct testcase {
    int array_size; /* Size for array textures, or 0 otherwise. */
    bool is_3d;
    uint64_t expected_size;
+   bool force_ubwc;
 
    /* Partially filled layout of input parameters and expected results. */
    struct {
@@ -27,6 +28,7 @@ struct testcase {
       struct {
          uint64_t offset;
          uint32_t pitch;
+         uint64_t size0;
       } ubwc_slices[FDL_MAX_MIP_LEVELS];
    } layout;
 };
