@@ -1565,6 +1565,37 @@ kgsl_bind_finalize(struct tu_kgsl_queue_submit *submit)
    }
 }
 
+/* Wait-before-signal is valid Vulkan: a wait semaphore may refer to a signal
+ * operation that has been submitted but not processed yet.  kgsl_syncobj_merge
+ * cannot represent that state and returns UNSIGNALED.  The caller holds
+ * submit_mutex, so wait on timeline_cond with that mutex released; the signal
+ * submission broadcasts the condition after publishing the concrete TS/FD.
+ *
+ * The previous fallback treated this valid state as fatal and returned
+ * VK_ERROR_DEVICE_LOST, which made HWUI/ANGLE submissions fail when their
+ * semaphore signal had not reached this queue yet.
+ */
+static VkResult
+kgsl_wait_unsignaled_locked(struct tu_device *device,
+                            const struct kgsl_syncobj **syncobjs,
+                            uint32_t count)
+{
+   for (uint32_t i = 0; i < count; i++) {
+      const struct kgsl_syncobj *sync = syncobjs[i];
+
+      while (sync->state == KGSL_SYNCOBJ_STATE_UNSIGNALED) {
+         mesa_logw_once("KGSL: waiting for a pending semaphore before submit");
+         int ret = u_cnd_monotonic_wait(&device->timeline_cond,
+                                        &device->submit_mutex);
+         if (ret != thrd_success)
+            return vk_errorf(device, VK_ERROR_UNKNOWN,
+                             "KGSL pending sync wait failed: %d", ret);
+      }
+   }
+
+   return VK_SUCCESS;
+}
+
 static VkResult
 kgsl_queue_submit(struct tu_queue *queue, void *_submit,
                   struct vk_sync_wait *waits, uint32_t wait_count,
@@ -1606,12 +1637,25 @@ kgsl_queue_submit(struct tu_queue *queue, void *_submit,
 
       wait_semaphores[wait_count] = &last_submit_sync;
 
+      VkResult result =
+         kgsl_wait_unsignaled_locked(queue->device, wait_semaphores,
+                                     wait_count + 1);
+      if (result != VK_SUCCESS) {
+         kgsl_syncobj_destroy(&last_submit_sync);
+         return result;
+      }
+
       struct kgsl_syncobj wait_sync;
-      VkResult result = kgsl_syncobj_merge(queue->device, wait_semaphores, wait_count + 1, &wait_sync);
+      result = kgsl_syncobj_merge(queue->device, wait_semaphores,
+                                  wait_count + 1, &wait_sync);
       if (result != VK_SUCCESS)
          return result;
-      assert(wait_sync.state !=
-             KGSL_SYNCOBJ_STATE_UNSIGNALED); // Would wait forever
+      if (unlikely(wait_sync.state == KGSL_SYNCOBJ_STATE_UNSIGNALED)) {
+         mesa_loge("KGSL: semaphore wait remained unsignaled after waiting");
+         kgsl_syncobj_destroy(&wait_sync);
+         kgsl_syncobj_destroy(&last_submit_sync);
+         return vk_device_set_lost(&queue->device->vk, "refusing to submit an unsignaled semaphore wait to KGSL");
+      }
 
       if (signal_count == 1) {
          /* Move instead of duplicating the syncobj, as we don't need to
@@ -1660,11 +1704,20 @@ kgsl_queue_submit(struct tu_queue *queue, void *_submit,
       wait_semaphores[i] = &container_of(waits[i].sync, struct vk_kgsl_syncobj, vk)->syncobj;
    }
 
+   result = kgsl_wait_unsignaled_locked(queue->device, wait_semaphores,
+                                        wait_count);
+   if (result != VK_SUCCESS)
+      return result;
+
    struct kgsl_syncobj wait_sync;
    result = kgsl_syncobj_merge(queue->device, wait_semaphores, wait_count, &wait_sync);
    if (result != VK_SUCCESS)
       return result;
-   assert(wait_sync.state != KGSL_SYNCOBJ_STATE_UNSIGNALED); // Would wait forever
+   if (unlikely(wait_sync.state == KGSL_SYNCOBJ_STATE_UNSIGNALED)) {
+      mesa_loge("KGSL: semaphore wait remained unsignaled after waiting");
+      kgsl_syncobj_destroy(&wait_sync);
+      return vk_device_set_lost(&queue->device->vk, "refusing to submit an unsignaled semaphore wait to KGSL");
+   }
 
    if (u_trace_submission_data) {
       mtx_lock(&queue->device->kgsl_profiling_mutex);
@@ -1700,6 +1753,7 @@ kgsl_queue_submit(struct tu_queue *queue, void *_submit,
    struct kgsl_cmd_syncpoint_fence fn;
    struct kgsl_command_syncpoint sync = { 0 };
    bool has_sync = false;
+
    switch (wait_sync.state) {
    case KGSL_SYNCOBJ_STATE_SIGNALED:
       break;
@@ -1770,6 +1824,8 @@ kgsl_queue_submit(struct tu_queue *queue, void *_submit,
       /* EPROTO - Device faulted since the last check. */
       profiling_submitted = profiling_buffer && (ret == 0 || error == EPROTO);
       if (ret) {
+         mesa_loge("KGSL: GPU command submit failed on context %u: %s",
+                   queue->msm_queue_id, strerror(error));
          kgsl_syncobj_destroy(&wait_sync);
          result = vk_device_set_lost(&queue->device->vk, "submit failed: %s\n", strerror(error));
          goto fail_submit;
@@ -1807,6 +1863,8 @@ kgsl_queue_submit(struct tu_queue *queue, void *_submit,
 
          if (ret) {
             const int error = errno;
+            mesa_loge("KGSL: bind submit failed on context %u: %s",
+                      queue->msm_queue_id, strerror(error));
             kgsl_syncobj_destroy(&wait_sync);
             result = vk_device_set_lost(&queue->device->vk, "bind submit failed: %s\n", strerror(error));
             goto fail_submit;
@@ -1986,11 +2044,16 @@ kgsl_device_check_status(struct tu_device *device)
          uint32_t value = device->queues[i][q].msm_queue_id;
          VkResult status = get_kgsl_prop(device->fd, KGSL_PROP_GPU_RESET_STAT,
                                        &value, sizeof(value));
-         if (status != VK_SUCCESS)
+         if (status != VK_SUCCESS) {
+            mesa_loge("KGSL: failed to query GPU reset status for context %u",
+                      device->queues[i][q].msm_queue_id);
             return vk_device_set_lost(&device->vk, "Failed to get GPU reset status");
+         }
 
          if (value != KGSL_CTX_STAT_NO_ERROR &&
             value != KGSL_CTX_STAT_INNOCENT_CONTEXT_RESET_EXT) {
+            mesa_loge("KGSL: GPU reset status 0x%x on context %u",
+                      value, device->queues[i][q].msm_queue_id);
             return vk_device_set_lost(&device->vk, "GPU faulted or hung");
          }
       }
