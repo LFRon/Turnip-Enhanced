@@ -32,6 +32,7 @@
 #include "util/os_misc.h"
 
 #include "u_gralloc_internal.h"
+#include "u_gralloc_qti_semantics.h"
 
 #include <android/hardware/graphics/mapper/IMapper.h>
 
@@ -494,8 +495,13 @@ stablec_get_buffer_basic_info(struct u_gralloc *gralloc,
       if (layer_count <= 0)
          layer_count = 1;
 
+      const uint64_t umodifier =
+         modifier == (int64_t)DRM_FORMAT_MOD_INVALID
+            ? (uint64_t)DRM_FORMAT_MOD_INVALID
+            : (uint64_t)modifier;
       const bool modifier_claims_linear =
-         modifier == 0 || modifier == (int64_t)DRM_FORMAT_MOD_INVALID;
+         modifier == 0 || modifier == (int64_t)DRM_FORMAT_MOD_INVALID ||
+         u_gralloc_qti_modifier_is_linear(umodifier);
 
       /* Cross-check a linear/unknown modifier claim against the independent
        * standard COMPRESSION key: a non-NONE value means the buffer is
@@ -503,6 +509,7 @@ stablec_get_buffer_basic_info(struct u_gralloc *gralloc,
        * vendor plane geometry must not be consumed verbatim.
        */
       bool metadata_compressed = false;
+      bool metadata_compression_qti = false;
       if (modifier_claims_linear) {
          std::vector<uint8_t> cblob;
          size_t coffset = 0;
@@ -511,16 +518,52 @@ stablec_get_buffer_basic_info(struct u_gralloc *gralloc,
             Reader r(cblob.data() + coffset, cblob.size() - coffset);
             std::string name;
             int64_t value;
-            if (r.read_extendable_type(&name, &value) && r.ok())
+            if (r.read_extendable_type(&name, &value) && r.ok()) {
                metadata_compressed = value != 0;
+               metadata_compression_qti = name == "QTI";
+            }
          }
+      }
+
+      const uint32_t hal_format = (uint32_t)hnd->hal_format;
+      if (u_gralloc_qti_hal_format_unsupported(hal_format)) {
+         mesa_loge("u_gralloc: refusing unsupported QTI 4R UBWC layout "
+                   "(hal_format=0x%x modifier=0x%llx)", hnd->hal_format,
+                   (unsigned long long)umodifier);
+         break;
+      }
+
+      /* Reject lossy UBWC, which has no layout definition in the driver.
+       * The legacy gralloc-4 formatter drops the lossy flags from the DRM
+       * modifier, so the standard USAGE key is the authoritative source.
+       */
+      const bool qti_metadata =
+         fourcc_mod_is_vendor(umodifier, QCOM) || metadata_compression_qti;
+      uint64_t usage = 0;
+      bool usage_read = false;
+      if (qti_metadata &&
+          (u_gralloc_qti_modifier_is_ubwc(umodifier) || metadata_compressed)) {
+         int64_t usage_value = 0;
+         usage_read = get_standard_int64(gr, buffer, MD_USAGE, &usage_value);
+         if (usage_read)
+            usage = (uint64_t)usage_value;
+      }
+      if ((usage_read && u_gralloc_qti_usage_unsupported(usage)) ||
+          (qti_metadata && u_gralloc_qti_modifier_is_lossy(umodifier))) {
+         mesa_loge("u_gralloc: refusing unsupported QTI lossy UBWC layout "
+                   "(hal_format=0x%x usage=0x%llx modifier=0x%llx)",
+                   hnd->hal_format, (unsigned long long)usage,
+                   (unsigned long long)umodifier);
+         break;
       }
 
       /* Vendor layout trust policy (platform-neutral): compressed
        * modifiers never consume vendor plane geometry verbatim (vendors
        * may omit metadata planes); geometry is reported unverified and
-       * consumers derive it from (fourcc, modifier, dims).  A "linear"
-       * modifier contradicted either by the independent COMPRESSION
+       * consumers derive it from (fourcc, modifier, dims).  A QTI vendor
+       * modifier carrying no UBWC flag (notably DX-only linear P010) is a
+       * linear allocation and keeps its verbatim vendor layout.  A
+       * "linear" modifier contradicted either by the independent COMPRESSION
        * metadata or by a non-zero first-plane offset is flagged for
        * consumers with authoritative layout knowledge.  Plain linear
        * buffers keep their verbatim vendor layouts.  See the passthrough
