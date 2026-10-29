@@ -73,6 +73,7 @@
 #include "util/os_misc.h"
 
 #include "u_gralloc_internal.h"
+#include "u_gralloc_qti_semantics.h"
 
 namespace {
 
@@ -404,11 +405,12 @@ struct PtReader {
 /* Reads the standard ExtendableType (name string + int64 value) payload of a
  * key whose value space is an extendable enum, e.g. COMPRESSION.  Only the
  * numeric value is returned; the standard enum backing value NONE is 0, and a
- * non-zero value under any (vendor) type name still means "not NONE".
+ * non-zero value under any (vendor) type name still means "not NONE".  When
+ * is_qti is non-NULL it reports whether the ExtendableType name is "QTI".
  */
 bool
 pt_get_extendable_value(const struct pt_gralloc *gr, void *buffer, int64_t key,
-                        int64_t *out)
+                        int64_t *out, bool *is_qti)
 {
    std::vector<uint8_t> blob;
    size_t offset = 0;
@@ -416,9 +418,16 @@ pt_get_extendable_value(const struct pt_gralloc *gr, void *buffer, int64_t key,
       return false;
 
    PtReader reader{blob.data() + offset, blob.data() + blob.size()};
+   int64_t name_len;
+   if (!reader.read_i64(&name_len) || name_len < 0 ||
+       (size_t)name_len > (size_t)(reader.end - reader.pos))
+      return false;
+   if (is_qti)
+      *is_qti = name_len == 3 && !memcmp(reader.pos, "QTI", 3);
+   reader.pos += (size_t)name_len;
+
    int64_t value;
-   bool standard_component_type;
-   if (!reader.read_extendable(&value, &standard_component_type) || !reader.ok)
+   if (!reader.read_i64(&value) || !reader.ok)
       return false;
 
    *out = value;
@@ -633,8 +642,13 @@ pt_get_buffer_basic_info(struct u_gralloc *gralloc,
            layer_count <= 0)
           layer_count = 1;
 
+      const uint64_t umodifier =
+         modifier == (int64_t)DRM_FORMAT_MOD_INVALID
+            ? (uint64_t)DRM_FORMAT_MOD_INVALID
+            : (uint64_t)modifier;
       const bool modifier_claims_linear =
-         modifier == 0 || modifier == (int64_t)DRM_FORMAT_MOD_INVALID;
+         modifier == 0 || modifier == (int64_t)DRM_FORMAT_MOD_INVALID ||
+         u_gralloc_qti_modifier_is_linear(umodifier);
 
       /* Cross-check a linear/unknown modifier claim against the independent
        * standard COMPRESSION key: a non-NONE value means the buffer is
@@ -644,20 +658,57 @@ pt_get_buffer_basic_info(struct u_gralloc *gralloc,
       int64_t compression = 0;
       bool compression_read = false;
       bool metadata_compressed = false;
-      if (modifier_claims_linear)
-         compression_read =
-            pt_get_extendable_value(gr, imported, MD_COMPRESSION, &compression);
+      bool metadata_compression_qti = false;
+      if (modifier_claims_linear) {
+         compression_read = pt_get_extendable_value(
+            gr, imported, MD_COMPRESSION, &compression,
+            &metadata_compression_qti);
+      }
       if (modifier_claims_linear && compression_read)
          metadata_compressed = compression != 0;
 
+      const uint32_t hal_format = (uint32_t)hnd->hal_format;
+      if (u_gralloc_qti_hal_format_unsupported(hal_format)) {
+         mesa_loge("u_gralloc: refusing unsupported QTI 4R UBWC layout "
+                   "(hal_format=0x%x modifier=0x%llx)", hnd->hal_format,
+                   (unsigned long long)umodifier);
+         break;
+      }
+
+      /* Reject lossy UBWC, which has no layout definition in the driver.
+       * The legacy gralloc-4 formatter drops the lossy flags from the DRM
+       * modifier, so the standard USAGE key is the authoritative source.
+       */
+      const bool qti_metadata =
+         fourcc_mod_is_vendor(umodifier, QCOM) || metadata_compression_qti;
+      uint64_t usage = 0;
+      bool usage_read = false;
+      if (qti_metadata &&
+          (u_gralloc_qti_modifier_is_ubwc(umodifier) || metadata_compressed)) {
+         int64_t usage_value = 0;
+         usage_read = pt_get_int64(gr, imported, MD_USAGE, &usage_value);
+         if (usage_read)
+            usage = (uint64_t)usage_value;
+      }
+      if ((usage_read && u_gralloc_qti_usage_unsupported(usage)) ||
+          (qti_metadata && u_gralloc_qti_modifier_is_lossy(umodifier))) {
+         mesa_loge("u_gralloc: refusing unsupported QTI lossy UBWC layout "
+                   "(hal_format=0x%x usage=0x%llx modifier=0x%llx)",
+                   hnd->hal_format, (unsigned long long)usage,
+                   (unsigned long long)umodifier);
+         break;
+      }
+
       /*
         * Vendor layout trust policy (platform-neutral):
-        *  - any compressed (non-linear, non-invalid) modifier: vendor
-        *    PLANE_LAYOUTS may report only part of the planes (e.g.
-        *    omitting a metadata plane) and must not be consumed verbatim;
-        *    report the modifier verbatim and leave the geometry
-        *    unverified so consumers derive the layout from
-        *    (fourcc, modifier, dims) with their own authoritative rules,
+        *  - any compressed modifier: vendor PLANE_LAYOUTS may report only
+        *    part of the planes (e.g. omitting a metadata plane) and must
+        *    not be consumed verbatim; report the modifier verbatim and
+        *    leave the geometry unverified so consumers derive the layout
+        *    from (fourcc, modifier, dims) with their own authoritative
+        *    rules.  A QTI vendor modifier carrying no UBWC flag (notably
+        *    DX-only linear P010) is a linear allocation and keeps its
+        *    verbatim vendor layout,
         *  - a "linear" modifier contradicted either by the independent
         *    COMPRESSION metadata or by a first plane that does not start
         *    at offset 0 is self-contradictory: flag it (leaving
