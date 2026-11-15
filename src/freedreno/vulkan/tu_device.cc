@@ -295,6 +295,8 @@ get_device_extensions(const struct tu_physical_device *device,
       .KHR_push_descriptor = true,
       .KHR_ray_query = has_raytracing,
       .KHR_ray_tracing_maintenance1 = has_raytracing,
+      .KHR_ray_tracing_pipeline = has_raytracing,
+      .KHR_ray_tracing_position_fetch = has_raytracing,
       .KHR_relaxed_block_layout = true,
       .KHR_robustness2 = true,
       .KHR_sampler_mirror_clamp_to_edge = true,
@@ -393,6 +395,7 @@ get_device_extensions(const struct tu_physical_device *device,
       .EXT_physical_device_drm = !is_kgsl(device->instance),
       .EXT_pipeline_creation_cache_control = true,
       .EXT_pipeline_creation_feedback = true,
+      .EXT_pipeline_library_group_handles = has_raytracing,
       .EXT_pipeline_robustness = true,
 #ifdef TU_USE_WSI_PLATFORM
       .EXT_present_timing = has_calibrated_timestamps,
@@ -615,10 +618,20 @@ tu_get_features(struct tu_physical_device *pdevice,
    /* Vulkan 1.4 */
    features->pushDescriptor = true;
 
+   /* The RT feature structs must agree with the extension table.  On A6XX
+    * has_ray_intersection is false; on fused A7XX/A8XX parts the KNL fuse can
+    * also disable RT.  Do not advertise RT feature bits in either case.
+    */
+   const bool has_raytracing =
+      pdevice->info->props.has_ray_intersection &&
+      (!pdevice->info->props.has_sw_fuse || pdevice->has_raytracing);
+
    /* VK_KHR_acceleration_structure */
-   features->accelerationStructure = true;
-   features->accelerationStructureCaptureReplay = pdevice->has_set_iova;
-   features->descriptorBindingAccelerationStructureUpdateAfterBind = true;
+   features->accelerationStructure = has_raytracing;
+   features->accelerationStructureCaptureReplay =
+      has_raytracing && pdevice->has_set_iova;
+   features->descriptorBindingAccelerationStructureUpdateAfterBind =
+      has_raytracing;
 
    /* VK_KHR_compute_shader_derivatives */
    features->computeDerivativeGroupQuads = pdevice->info->chip >= 7;
@@ -880,10 +893,25 @@ tu_get_features(struct tu_physical_device *pdevice,
    features->rasterizationOrderStencilAttachmentAccess = true;
 
    /* VK_KHR_ray_query */
-   features->rayQuery = true;
+   features->rayQuery = has_raytracing;
+
+   /* VK_KHR_ray_tracing_pipeline */
+   features->rayTracingPipeline = has_raytracing;
+   features->rayTracingPipelineTraceRaysIndirect = has_raytracing;
+   features->rayTracingPipelineShaderGroupHandleCaptureReplay = has_raytracing;
+   features->rayTracingPipelineShaderGroupHandleCaptureReplayMixed =
+      has_raytracing;
+   features->rayTraversalPrimitiveCulling = has_raytracing;
+   features->pipelineLibraryGroupHandles =
+      has_raytracing &&
+      pdevice->vk.supported_extensions.EXT_pipeline_library_group_handles;
 
    /* VK_KHR_ray_tracing_maintenance1 */
-   features->rayTracingMaintenance1 = true;
+   features->rayTracingMaintenance1 = has_raytracing;
+   features->rayTracingPipelineTraceRaysIndirect2 = has_raytracing;
+
+   /* VK_KHR_ray_tracing_position_fetch */
+   features->rayTracingPositionFetch = has_raytracing;
 
    /* VK_KHR_robustness2 */
    features->robustBufferAccess2 = true;
@@ -1650,6 +1678,17 @@ tu_get_properties(struct tu_physical_device *pdevice,
    props->maxDescriptorSetAccelerationStructures = max_descriptor_set_size;
    props->maxDescriptorSetUpdateAfterBindAccelerationStructures = max_descriptor_set_size;
    props->minAccelerationStructureScratchOffsetAlignment = 128;
+
+   /* VK_KHR_ray_tracing_pipeline */
+   props->shaderGroupHandleSize = TU_RT_HANDLE_SIZE;
+   props->shaderGroupHandleAlignment = TU_RT_HANDLE_SIZE;
+   props->shaderGroupBaseAlignment = 64;
+   props->maxRayRecursionDepth = TU_RT_MAX_RECURSION_DEPTH;
+   props->maxShaderGroupStride = 4096;
+   props->shaderGroupHandleCaptureReplaySize = TU_RT_HANDLE_SIZE;
+   props->maxRayDispatchInvocationCount = 1 << 20;
+   props->maxRayHitAttributeSize = 64;
+   props->maxRecursionDepth = TU_RT_MAX_RECURSION_DEPTH;
 
    /* VK_EXT_conservative_rasterization */
    props->primitiveOverestimationSize = 0.5 + 1 / 256.;
