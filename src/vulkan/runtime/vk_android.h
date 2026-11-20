@@ -39,6 +39,15 @@ struct u_gralloc;
 struct vk_device;
 struct vk_image;
 
+/* Ten-bit YUV packing carried under the DRM_FORMAT_NV12 identity.  TP10
+ * (QTI 4/3 packed) has no Vulkan format, so the external format must stay
+ * NV12, but the driver has to lay out and sample the image as TP10.
+ */
+enum vk_android_yuv10_mode {
+   VK_ANDROID_YUV10_NONE = 0,
+   VK_ANDROID_YUV10_TIGHT,
+};
+
 /*
  * Result of the standard gralloc metadata query used to recover the DRM
  * format/modifier of an ANB/AHB import when the metadata transport does not
@@ -62,6 +71,10 @@ struct vk_android_drm_format_info {
     * unambiguous without a fourcc.
     */
    bool fourcc_unverified;
+   /* TP10 packing carried under the NV12 identity; NONE for every other
+    * buffer.  The layout and sampler format follow this mode.
+    */
+   enum vk_android_yuv10_mode yuv10_mode;
 };
 
 #ifdef VK_USE_PLATFORM_ANDROID_KHR

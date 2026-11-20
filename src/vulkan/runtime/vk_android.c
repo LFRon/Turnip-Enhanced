@@ -57,6 +57,9 @@
 #include <dlfcn.h>
 #include <unistd.h>
 
+static_assert((int)U_GRALLOC_QTI_YUV10_NONE == (int)VK_ANDROID_YUV10_NONE, "");
+static_assert((int)U_GRALLOC_QTI_YUV10_TIGHT == (int)VK_ANDROID_YUV10_TIGHT, "");
+
 static struct u_gralloc *_gralloc;
 
 static uint32_t
@@ -113,12 +116,10 @@ vk_android_debug_enabled(void)
  * fourcc that describes what the buffer really holds and let the driver lay
  * it out from (fourcc, modifier, dimensions).
  *
- * TP10 (4/3 packed) has no Vulkan format, so keep the NV12 identity: both
- * the external format and the recovered layout are eight-bit then.  Failing
- * the import instead would make SurfaceFlinger abort, as it treats a failed
- * texture import as fatal, the moment an HDR surface appears, and the
- * eight-bit layout is strictly smaller than the 4/3 packed one, so sampling
- * stays inside the allocation.
+ * TP10 (4/3 packed) has no Vulkan format, so keep the NV12 identity and
+ * carry the packing separately in vk_android_drm_format_info::yuv10_mode.
+ * Failing the import instead would make SurfaceFlinger abort, as it treats
+ * a failed texture import as fatal, the moment an HDR surface appears.
  */
 static uint32_t
 vk_android_resolve_qti_ten_bit(uint32_t drm_fourcc, uint64_t modifier)
@@ -128,9 +129,10 @@ vk_android_resolve_qti_ten_bit(uint32_t drm_fourcc, uint64_t modifier)
 
    const uint64_t qti_flags = u_gralloc_qti_modifier_flags(modifier);
    if (qti_flags & U_GRALLOC_QTI_MOD_TIGHT) {
-      mesa_logw_once("vk_android: QTI TP10 (4/3 packed) buffer imported as "
-                     "8-bit NV12 (modifier=0x%llx)",
-                     (unsigned long long)modifier);
+      if (vk_android_debug_enabled())
+         mesa_logi("vk_android: QTI TP10 packing carried under the NV12 "
+                   "identity (modifier=0x%llx)",
+                   (unsigned long long)modifier);
       return DRM_FORMAT_NV12;
    }
 
@@ -173,7 +175,15 @@ vk_android_drm_format_info_fill(struct u_gralloc_buffer_handle *hnd,
          !!(info->flags & U_GRALLOC_BUFFER_INFO_PLANES_CONTRADICTORY),
       .fourcc_unverified =
          !!(info->flags & U_GRALLOC_BUFFER_INFO_FOURCC_UNVERIFIED),
+      .yuv10_mode = (enum vk_android_yuv10_mode)
+         u_gralloc_qti_get_yuv10_mode(hnd->hal_format, info->drm_fourcc,
+                                      info->modifier),
    };
+
+   if (out->yuv10_mode != VK_ANDROID_YUV10_NONE)
+      mesa_logi_once("vk_android: QTI TP10 (4/3 packed) buffer classified "
+                     "(hal_format=0x%x modifier=0x%llx)",
+                     hnd->hal_format, (unsigned long long)info->modifier);
 }
 
 static VkResult
@@ -247,9 +257,13 @@ vk_android_get_ahb_drm_format(struct AHardwareBuffer *buffer,
    if (out->fourcc_unverified && out->drm_fourcc == 0) {
       uint32_t platform_fourcc =
          vk_android_ahb_platform_fourcc(desc.format, desc.usage);
-      if (platform_fourcc != 0)
+      if (platform_fourcc != 0) {
          out->drm_fourcc = vk_android_resolve_qti_ten_bit(platform_fourcc,
                                                           out->modifier);
+         out->yuv10_mode = (enum vk_android_yuv10_mode)
+            u_gralloc_qti_get_yuv10_mode(hnd.hal_format, platform_fourcc,
+                                         out->modifier);
+      }
    }
 
    return VK_SUCCESS;
