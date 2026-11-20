@@ -110,6 +110,21 @@ u_gralloc_qti_usage_unsupported(uint64_t usage)
    return (usage & U_GRALLOC_QTI_USAGE_UNSUPPORTED_FLAGS) != 0;
 }
 
+/* Ten-bit YUV packing that has no DRM fourcc.  TP10 is carried under the
+ * DRM_FORMAT_NV12 identity and must keep that identity for the external
+ * format query, but its UBWC layout and sampler format differ from NV12.
+ * P010 does have a native fourcc and is resolved separately, so it is not
+ * represented here.
+ */
+enum u_gralloc_qti_yuv10_mode {
+   U_GRALLOC_QTI_YUV10_NONE = 0,
+   U_GRALLOC_QTI_YUV10_TIGHT,
+};
+
+enum u_gralloc_qti_yuv10_mode
+u_gralloc_qti_get_yuv10_mode(uint32_t hal_format, uint32_t drm_fourcc,
+                             uint64_t modifier);
+
 /* Legacy (gralloc1-era, pre-gralloc4) Qualcomm HAL format codes and the DRM
  * identity of the buffers they describe.  That HAL generation has no
  * DRM-format reporting at all, so the identity comes from the public vendor
