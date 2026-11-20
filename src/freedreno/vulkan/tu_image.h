@@ -25,6 +25,9 @@ struct tu_image
 
    bool android_external_no_gmem_padding;
 
+   /* QTI TP10 packing carried under the NV12 identity, or NONE. */
+   enum fdl_yuv10_mode yuv10_mode;
+
    /* Set when bound */
    uint64_t iova;
    union {
