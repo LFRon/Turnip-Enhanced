@@ -246,6 +246,24 @@ fdl6_view_init(struct fdl6_view *view, const struct fdl_layout **layouts,
       texture_format = FMT6_R8_G8B8_2PLANE_420_UNORM;
    }
 
+   /* The combined two-plane YCbCr formats used for external imports are
+    * described as PLANAR2 with an RGB colorspace, so util_format_is_yuv()
+    * does not match them.  Select the sampler format from the layout's
+    * vendor packing instead: the combined view uses FMT6_TP10, while plane
+    * views use the per-plane TP10 formats.
+    */
+   if (ubwc_enabled && layout->yuv10_mode == FDL_YUV10_TIGHT) {
+      if (util_format_get_num_planes(args->format) == 2) {
+         texture_format = FMT6_TP10;
+      } else if (layout->plane == 0 &&
+                 layout->format == PIPE_FORMAT_Y8_UNORM) {
+         texture_format = FMT6_TP10_Y;
+      } else if (layout->plane == 1 &&
+                 layout->format == PIPE_FORMAT_R8G8_UNORM) {
+         texture_format = FMT6_TP10_UV;
+      }
+   }
+
    bool is_d24s8 = (args->format == PIPE_FORMAT_Z24_UNORM_S8_UINT ||
                     args->format == PIPE_FORMAT_Z24X8_UNORM ||
                     args->format == PIPE_FORMAT_X24S8_UINT);
