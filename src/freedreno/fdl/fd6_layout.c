@@ -34,6 +34,15 @@ fdl6_get_ubwc_blockwidth(const struct fdl_layout *layout,
       {  0, 0 }, /* cpp = 128 */
    };
 
+   /* QTI TP10 is 4/3 packed with wider UBWC blocks than NV12 (kernel UAPI
+    * mmm_color_fmt.h: MMM_COLOR_FMT_NV12_BPP10_UBWC).
+    */
+   if (layout->yuv10_mode == FDL_YUV10_TIGHT) {
+      *blockwidth = layout->plane == 0 ? 48 : 24;
+      *blockheight = 4;
+      return;
+   }
+
    unsigned num_planes = util_format_get_num_planes(layout->format);
 
    if (layout->format == PIPE_FORMAT_X6R10_UNORM) {
@@ -84,6 +93,14 @@ fdl6_get_ubwc_blockwidth(const struct fdl_layout *layout,
 static void
 fdl6_tile_alignment(struct fdl_layout *layout, uint32_t *heightalign)
 {
+   if (layout->yuv10_mode == FDL_YUV10_TIGHT) {
+      /* The vendor TP10 stride is explicitly 256-byte aligned below. */
+      layout->pitchalign = 0;
+      *heightalign = 16;
+      layout->base_align = 4096;
+      return;
+   }
+
    layout->pitchalign = fdl_cpp_shift(layout);
    *heightalign = 16;
 
@@ -130,6 +147,7 @@ fdl6_layout_image(struct fdl_layout *layout, const struct fd_dev_info *info,
    layout->ubwc = params->ubwc;
    layout->tile_mode = params->tile_mode;
    layout->plane = params->plane;
+   layout->yuv10_mode = params->yuv10_mode;
    uint32_t sparse_blocksize = 65536;
 
    if (!util_is_power_of_two_or_zero(layout->cpp)) {
@@ -225,6 +243,18 @@ fdl6_layout_image(struct fdl_layout *layout, const struct fd_dev_info *info,
    }
 
    fdl_set_pitchalign(layout, layout->pitchalign + 6);
+
+   /* TP10 is 4/3 tightly packed.  The vendor stride is
+    * ALIGN(ALIGN(width, 192) * 4 / 3, 256); the inner alignment is
+    * non-power-of-two, so it must use util_align_npot() (kernel UAPI
+    * mmm_color_fmt.h / VIDC msm_media_info.h).
+    */
+   if (layout->yuv10_mode == FDL_YUV10_TIGHT) {
+      uint32_t luma_width = layout->width0 * (layout->plane ? 2 : 1);
+
+      layout->pitch0 =
+         align(util_align_npot(luma_width, 192) * 4 / 3, 256);
+   }
 
    if (explicit_layout) {
       offset = explicit_layout->offset;

@@ -87,6 +87,14 @@ struct fdl_explicit_layout {
    bool skip_last_level_padding;
 };
 
+/* Ten-bit YUV packing without a DRM fourcc.  QTI TP10 is 4/3 packed and
+ * carried under the NV12 identity; NONE keeps every other layout unchanged.
+ */
+enum fdl_yuv10_mode {
+   FDL_YUV10_NONE = 0,
+   FDL_YUV10_TIGHT,
+};
+
 /**
  * General layout params for images.
  */
@@ -125,6 +133,8 @@ struct fdl_image_params {
    bool force_disable_linear_fallback;
 
    uint32_t plane;
+
+   enum fdl_yuv10_mode yuv10_mode;
 };
 
 /**
@@ -155,6 +165,7 @@ struct fdl_layout {
    bool tile_all : 1;
    bool is_mutable : 1;
    bool has_explicit_pitch : 1;
+   enum fdl_yuv10_mode yuv10_mode;
 
    /* Note that for tiled textures, beyond a certain mipmap level (ie.
     * when width is less than block size) things switch to linear.  In
