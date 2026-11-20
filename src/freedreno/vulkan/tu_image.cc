@@ -37,6 +37,9 @@
 #include "tu_subsampled_image.h"
 #include "tu_wsi.h"
 
+static_assert((int)VK_ANDROID_YUV10_NONE == (int)FDL_YUV10_NONE, "");
+static_assert((int)VK_ANDROID_YUV10_TIGHT == (int)FDL_YUV10_TIGHT, "");
+
 uint32_t
 tu6_plane_count(VkFormat format)
 {
@@ -881,6 +884,18 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
        ((qti_modifier_flags & U_GRALLOC_QTI_MOD_TIGHT) && !qti_ubwc_flags))
       return vk_error(device, VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT);
 
+   /* The metadata transport may not run for an explicit DRM modifier
+    * import, so recover the TP10 packing directly from the modifier.  A
+    * mode already carried by the import (including the contradicted-linear
+    * recovery, which replaces the modifier with QCOM_COMPRESSED) wins.
+    */
+   enum fdl_yuv10_mode yuv10_mode = image->yuv10_mode;
+   if (yuv10_mode == FDL_YUV10_NONE &&
+       image->vk.format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM &&
+       qti_ubwc_flags && (qti_modifier_flags & U_GRALLOC_QTI_MOD_TIGHT))
+      yuv10_mode = FDL_YUV10_TIGHT;
+   image->yuv10_mode = yuv10_mode;
+
    if (qti_modifier_flags && !qti_ubwc_flags)
       force_linear_tile = true;
 
@@ -910,6 +925,18 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
        (image->vk.usage & VK_IMAGE_USAGE_HOST_TRANSFER_BIT_EXT)) {
       tile_mode = TILE6_LINEAR;
    }
+
+   /* TP10 has exactly one layout definition: two-plane 4:2:0, single
+    * sample/mip, UBWC.  Anything else must fail closed instead of being
+    * laid out as NV12.
+    */
+   if (yuv10_mode != FDL_YUV10_NONE &&
+       (image->vk.format != VK_FORMAT_G8_B8R8_2PLANE_420_UNORM ||
+        image->vk.image_type != VK_IMAGE_TYPE_2D ||
+        image->vk.samples != VK_SAMPLE_COUNT_1_BIT ||
+        image->vk.mip_levels != 1 || !ubwc_enabled ||
+        tile_mode == TILE6_LINEAR))
+      return vk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
 
    /* We cannot support sparse residency with linear images, it should've been
     * rejected.
@@ -1000,6 +1027,7 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
             VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT,
          .force_disable_linear_fallback = force_disable_linear_fallback,
          .plane = i,
+         .yuv10_mode = yuv10_mode,
       };
 
       if (!fdl6_layout_image(layout, &device->physical_device->dev_info,
@@ -1079,13 +1107,13 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
       trace_ahb_format = image->vk.ahb_format;
 #endif
       mesa_logi("TU_IMAGE_TRACE: id=%" PRIu64 " fmt=%s extent=%ux%ux%u mips=%u "
-                "layers=%u samples=%u tiling=%u modifier=0x%" PRIx64
+                "layers=%u samples=%u tiling=%u yuv10=%u modifier=0x%" PRIx64
                 " ahb_format=0x%x usage=0x%" PRIx64 " flags=0x%x size=%" PRIu64,
                 image->id, util_format_name(image->layout[0].format),
                 image->vk.extent.width, image->vk.extent.height,
                 image->vk.extent.depth, image->vk.mip_levels,
                 image->vk.array_layers, image->vk.samples,
-                (unsigned)image->vk.tiling,
+                (unsigned)image->vk.tiling, (unsigned)image->yuv10_mode,
                 (uint64_t)image->vk.drm_format_mod, trace_ahb_format,
                 (uint64_t)image->vk.usage, (unsigned)image->vk.create_flags,
                 image->total_size);
@@ -1308,6 +1336,7 @@ tu_android_get_wsi_memory(struct tu_device *dev,
                                           : drm.modifier;
       eci.drmFormatModifier = modifier;
       plane_layouts = NULL;
+      img->yuv10_mode = (enum fdl_yuv10_mode)drm.yuv10_mode;
       if (TU_DEBUG(IMAGE_TRACE))
          mesa_logi("TU_IMAGE_TRACE: anb-bind recovery vk_format=%d "
                    "fourcc=0x%x modifier=0x%llx unverified=%d contradictory=%d "
@@ -1485,6 +1514,7 @@ tu_CreateImage(VkDevice _device,
                                              : drm.modifier;
          eci.drmFormatModifier = modifier;
          plane_layouts = NULL;
+         image->yuv10_mode = (enum fdl_yuv10_mode)drm.yuv10_mode;
          if (TU_DEBUG(IMAGE_TRACE))
             mesa_logi("TU_IMAGE_TRACE: anb-create recovery vk_format=%d "
                       "fourcc=0x%x modifier=0x%llx unverified=%d "

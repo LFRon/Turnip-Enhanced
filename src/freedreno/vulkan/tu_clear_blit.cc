@@ -2828,6 +2828,16 @@ tu_image_view_blit(struct fdl6_view *iview,
    tu_image_view_copy_blit<CHIP>(iview, image, format, subres, layer, false);
 }
 
+/* QTI TP10 is laid out as 4/3-packed 10-bit data under an NV12 identity.
+ * The A2D path has no TP10 format support, so keep its copies and clears on
+ * the 3D path instead of letting them reinterpret the packing as NV12.
+ */
+static bool
+image_is_yuv10(const struct tu_image *image)
+{
+   return image->yuv10_mode != FDL_YUV10_NONE;
+}
+
 template <chip CHIP>
 static void
 tu6_blit_image(struct tu_cmd_buffer *cmd,
@@ -2883,6 +2893,7 @@ tu6_blit_image(struct tu_cmd_buffer *cmd,
 
    unsigned blit_param = rotate[mirror_y][mirror_x];
    if (dst_image->layout[0].nr_samples > 1 ||
+       image_is_yuv10(src_image) || image_is_yuv10(dst_image) ||
        src_image->vk.format == VK_FORMAT_BC1_RGB_UNORM_BLOCK ||
        src_image->vk.format == VK_FORMAT_BC1_RGB_SRGB_BLOCK ||
        filter == VK_FILTER_CUBIC_EXT ||
@@ -3080,6 +3091,11 @@ tu_copy_buffer_to_image(struct tu_cmd_buffer *cmd,
        !util_format_is_depth_or_stencil(dst_format) &&
        dst_image->layout[0].nr_samples == 1 &&
        dst_image->vk.image_type == VK_IMAGE_TYPE_2D) {
+      ops = &r3d_ops<CHIP>;
+      blit_param = R3D_COPY;
+      has_unaligned = false;
+   }
+   if (image_is_yuv10(dst_image)) {
       ops = &r3d_ops<CHIP>;
       blit_param = R3D_COPY;
       has_unaligned = false;
@@ -3542,6 +3558,10 @@ tu_copy_image_to_buffer(struct tu_cmd_buffer *cmd,
       if (tu_rotation_transposes(copy_rot))
          img_extent = (VkExtent2D) { extent.height, extent.width };
    }
+   if (image_is_yuv10(src_image)) {
+      ops = &r3d_ops<CHIP>;
+      blit_param = R3D_COPY;
+   }
 
    handle_buffer_unaligned_store<CHIP>(cmd,
                                        vk_buffer_address(&dst_buffer->vk, info->bufferOffset),
@@ -3786,6 +3806,10 @@ tu_copy_image_to_image(struct tu_cmd_buffer *cmd,
    unsigned blit_param = 0;
    if (is_msaa && (util_format_is_float16(src_format) ||
                    util_format_is_float16(dst_format))) {
+      ops = &r3d_ops<CHIP>;
+      blit_param = R3D_COPY;
+   }
+   if (image_is_yuv10(src_image) || image_is_yuv10(dst_image)) {
       ops = &r3d_ops<CHIP>;
       blit_param = R3D_COPY;
    }
@@ -4496,6 +4520,7 @@ resolve_sysmem(struct tu_cmd_buffer *cmd,
 
    /* A2D does not support "unresolve". */
    if (dst->image->layout[0].nr_samples > 1 ||
+       image_is_yuv10(src->image) || image_is_yuv10(dst->image) ||
        !r2d_can_resolve(cmd->device, vk_src_format)) {
       ops = &r3d_ops<CHIP>;
    }
@@ -4826,7 +4851,10 @@ clear_image_cp_blit(struct tu_cmd_buffer *cmd,
       assert(range->baseArrayLayer == 0);
    }
 
-   const struct blit_ops *ops = image->layout[0].nr_samples > 1 ? &r3d_ops<CHIP> : &r2d_ops<CHIP>;
+   const struct blit_ops *ops =
+      (image->layout[0].nr_samples > 1 || image_is_yuv10(image))
+         ? &r3d_ops<CHIP>
+         : &r2d_ops<CHIP>;
    const bool e5b9g9r9_as_u32 =
       image->vk.format == VK_FORMAT_E5B9G9R9_UFLOAT_PACK32 &&
       ops == &r2d_ops<CHIP>;
@@ -4961,6 +4989,10 @@ use_generic_clear_for_image_clear(struct tu_cmd_buffer *cmd,
 {
    const struct fd_dev_info *info = cmd->device->physical_device->info;
    return info->props.has_generic_clear &&
+          /* TP10 has no generic-clear format; clearing it as NV12 would
+           * write the wrong packing.
+           */
+          !image_is_yuv10(image) &&
           /* Clearing VK_FORMAT_R8G8_* with fast-clear value, certain
            * dimensions (e.g. 960x540), and having GMEM renderpass afterwards
            * may lead to a GPU fault on A7XX.
