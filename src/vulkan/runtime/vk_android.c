@@ -98,6 +98,31 @@ vk_android_gralloc_supports_explicit_yuv_layout(void)
    }
 }
 
+/* Whether it is safe to request a vendor-compressed (UBWC) allocation for
+ * Android swapchain images.  Qualcomm's gralloc repurposes bit 28 of the
+ * gralloc usage mask for this, and its closed Vulkan driver sets it on both
+ * swapchain-usage entrypoints.  Only use it with metadata transports that
+ * report the resulting DRM modifier/compression; legacy gralloc1-era and
+ * fallback transports do not, and would leave Turnip unable to recover the
+ * compressed layout.
+ */
+bool
+vk_android_gralloc_supports_ubwc_usage(void)
+{
+   struct u_gralloc *gralloc = vk_android_get_ugralloc();
+   if (!gralloc)
+      return false;
+
+   switch (u_gralloc_get_type(gralloc)) {
+   case U_GRALLOC_TYPE_STABLEC:
+   case U_GRALLOC_TYPE_IMAPPER4_PT:
+   case U_GRALLOC_TYPE_GRALLOC4:
+      return true;
+   default:
+      return false;
+   }
+}
+
 /* Diagnostics, off unless MESA_VK_ANDROID_DEBUG is set (sysprop
  * debug.mesa.vk.android.debug / vendor.mesa.vk.android.debug).
  */

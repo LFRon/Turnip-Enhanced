@@ -837,3 +837,20 @@ The main limitations are:
 * Motion blur and pipeline binaries are not exposed.  The
   ``VK_EXT_pipeline_library_group_handles`` name is enumerated; its
   ``VK_KHR_`` alias is hidden by the Android strict extension whitelist.
+
+Android swapchain compression
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Qualcomm gralloc reserves bit 28 of its usage mask for
+``GRALLOC_USAGE_PRIVATE_ALLOC_UBWC``.  The closed Adreno Vulkan driver requests
+this for swapchain images, but the shared Vulkan runtime helpers only request
+``HW_RENDER``/``HW_TEXTURE``.  Turnip therefore adds the vendor bit in its
+Android ``vkGetSwapchainGrallocUsage*ANDROID`` overrides when the selected
+gralloc backend reports DRM modifiers and compression (the stable-C,
+IMapper@4.0 passthrough and IMapper@4 metadata backends).  Legacy and fallback
+backends keep linear allocations because Turnip cannot recover their
+compressed layout reliably.
+
+``TU_DEBUG=ubwc_wsi`` forces the request on, and ``TU_DEBUG=no_ubwc_wsi``
+forces it off, for A/B testing.  gralloc still falls back to a linear
+allocation when the format, usage, or GPU does not support UBWC.
