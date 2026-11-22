@@ -82,6 +82,8 @@ enum tu_debug_flags : uint64_t
    TU_DEBUG_IMG_BIG                  = BITFIELD64_BIT(43),
    TU_DEBUG_BLIT_ECO                 = BITFIELD64_BIT(44),
    TU_DEBUG_BLIT_WFI                 = BITFIELD64_BIT(45),
+   TU_DEBUG_UBWC_WSI                 = BITFIELD64_BIT(46),
+   TU_DEBUG_NO_UBWC_WSI              = BITFIELD64_BIT(47),
 };
 
 struct tu_env {

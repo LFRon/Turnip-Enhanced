@@ -1742,6 +1742,97 @@ tu_get_properties(struct tu_physical_device *pdevice,
 #endif
 }
 
+#if defined(VK_USE_PLATFORM_ANDROID_KHR)
+/* Qualcomm reserves bits 28..31 of the gralloc usage mask as vendor space.
+ * GRALLOC_USAGE_PRIVATE_ALLOC_UBWC is bit 28 (QtiGrallocDefs.h); the closed
+ * Adreno Vulkan driver sets it on both swapchain usage entrypoints, while the
+ * shared vk_common_* helpers only request HW_RENDER/HW_TEXTURE.  gralloc then
+ * allocates linear RGBA swapchain images instead of UBWC, which can double
+ * the memory bandwidth of every frame.
+ *
+ * The common entrypoints are resolved through weak driver entrypoints, so a
+ * driver override only needs to call the common implementation and add the
+ * vendor bit.  Keep the bit conditional: legacy/fallback gralloc transports
+ * do not report the resulting DRM modifier/compression, and requesting UBWC
+ * there would make the import impossible to lay out.
+ */
+extern "C" {
+VKAPI_ATTR VkResult VKAPI_CALL
+vk_common_GetSwapchainGrallocUsageANDROID(VkDevice device, VkFormat format,
+                                          VkImageUsageFlags imageUsage,
+                                          int *grallocUsage);
+
+VKAPI_ATTR VkResult VKAPI_CALL
+vk_common_GetSwapchainGrallocUsage2ANDROID(
+   VkDevice device, VkFormat format, VkImageUsageFlags imageUsage,
+   VkSwapchainImageUsageFlagsANDROID swapchainImageUsage,
+   uint64_t *grallocConsumerUsage, uint64_t *grallocProducerUsage);
+}
+
+#define TU_GRALLOC_USAGE_PRIVATE_ALLOC_UBWC (UINT32_C(1) << 28)
+
+static bool
+tu_android_wants_ubwc_wsi(void)
+{
+   if (TU_DEBUG(NO_UBWC_WSI))
+      return false;
+   if (TU_DEBUG(UBWC_WSI))
+      return true;
+   return vk_android_gralloc_supports_ubwc_usage();
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+tu_GetSwapchainGrallocUsageANDROID(VkDevice device, VkFormat format,
+                                   VkImageUsageFlags imageUsage,
+                                   int *grallocUsage)
+{
+   VkResult result = vk_common_GetSwapchainGrallocUsageANDROID(
+      device, format, imageUsage, grallocUsage);
+   if (result != VK_SUCCESS)
+      return result;
+
+   const bool ubwc = tu_android_wants_ubwc_wsi();
+   if (ubwc)
+      *grallocUsage |= TU_GRALLOC_USAGE_PRIVATE_ALLOC_UBWC;
+
+   if (TU_DEBUG(UBWC_WSI) || TU_DEBUG(NO_UBWC_WSI)) {
+      mesa_logi("TU_WSI: gralloc0 fmt=%d usage=0x%x -> 0x%x ubwc=%d",
+                (int)format, imageUsage, *grallocUsage, (int)ubwc);
+   }
+
+   return VK_SUCCESS;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+tu_GetSwapchainGrallocUsage2ANDROID(
+   VkDevice device, VkFormat format, VkImageUsageFlags imageUsage,
+   VkSwapchainImageUsageFlagsANDROID swapchainImageUsage,
+   uint64_t *grallocConsumerUsage, uint64_t *grallocProducerUsage)
+{
+   VkResult result = vk_common_GetSwapchainGrallocUsage2ANDROID(
+      device, format, imageUsage, swapchainImageUsage, grallocConsumerUsage,
+      grallocProducerUsage);
+   if (result != VK_SUCCESS)
+      return result;
+
+   const bool ubwc = tu_android_wants_ubwc_wsi();
+   if (ubwc) {
+      *grallocProducerUsage |=
+         (uint64_t)TU_GRALLOC_USAGE_PRIVATE_ALLOC_UBWC;
+   }
+
+   if (TU_DEBUG(UBWC_WSI) || TU_DEBUG(NO_UBWC_WSI)) {
+      mesa_logi("TU_WSI: gralloc1 fmt=%d usage=0x%x producer=0x%llx "
+                "consumer=0x%llx ubwc=%d",
+                (int)format, imageUsage,
+                (unsigned long long)*grallocProducerUsage,
+                (unsigned long long)*grallocConsumerUsage, (int)ubwc);
+   }
+
+   return VK_SUCCESS;
+}
+#endif /* VK_USE_PLATFORM_ANDROID_KHR */
+
 #if DETECT_OS_ANDROID
 static bool
 tu_ahb_external_format_resolve_supported(

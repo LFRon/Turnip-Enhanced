@@ -64,6 +64,8 @@ static const struct debug_control tu_debug_options[] = {
    { "img_big", TU_DEBUG_IMG_BIG },
    { "blit_eco", TU_DEBUG_BLIT_ECO },
    { "blit_wfi", TU_DEBUG_BLIT_WFI },
+   { "ubwc_wsi", TU_DEBUG_UBWC_WSI },
+   { "no_ubwc_wsi", TU_DEBUG_NO_UBWC_WSI },
    { NULL, 0 }
 };
 

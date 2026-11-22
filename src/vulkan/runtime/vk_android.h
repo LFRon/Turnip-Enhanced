@@ -83,6 +83,8 @@ struct u_gralloc *vk_android_get_ugralloc(void);
 
 bool vk_android_gralloc_supports_explicit_yuv_layout(void);
 
+bool vk_android_gralloc_supports_ubwc_usage(void);
+
 VkResult
 vk_android_get_anb_drm_format(const VkImageCreateInfo *pCreateInfo,
                               struct vk_android_drm_format_info *out);
