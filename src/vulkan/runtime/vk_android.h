@@ -201,6 +201,19 @@ VkResult vk_android_get_ahb_layout(
    VkImageDrmFormatModifierExplicitCreateInfoEXT *out,
    VkSubresourceLayout *out_layouts, int max_planes);
 
+/* Same layout query, additionally producing the recovery consumer's DRM
+ * format description from the same metadata pass.  Unlike the ANB variant,
+ * the AHB layout and recovery handles are identical, so every backend can
+ * serve the description here; *out_drm_from_layout is set when it was
+ * filled and the caller must not repeat the metadata query.
+ */
+VkResult vk_android_get_ahb_layout_with_format(
+   struct AHardwareBuffer *ahardware_buffer,
+   VkImageDrmFormatModifierExplicitCreateInfoEXT *out,
+   VkSubresourceLayout *out_layouts, int max_planes,
+   struct vk_android_drm_format_info *out_drm,
+   bool *out_drm_from_layout);
+
 VkResult vk_android_get_ahb_image_properties(
    VkPhysicalDevice pdev_handle,
    const VkPhysicalDeviceImageFormatInfo2 *info,
@@ -324,6 +337,17 @@ vk_android_get_ahb_layout(
    struct AHardwareBuffer *ahardware_buffer,
    VkImageDrmFormatModifierExplicitCreateInfoEXT *out,
    VkSubresourceLayout *out_layouts, int max_planes)
+{
+   return VK_ERROR_FEATURE_NOT_PRESENT;
+}
+
+static inline VkResult
+vk_android_get_ahb_layout_with_format(
+   struct AHardwareBuffer *ahardware_buffer,
+   VkImageDrmFormatModifierExplicitCreateInfoEXT *out,
+   VkSubresourceLayout *out_layouts, int max_planes,
+   struct vk_android_drm_format_info *out_drm,
+   bool *out_drm_from_layout)
 {
    return VK_ERROR_FEATURE_NOT_PRESENT;
 }

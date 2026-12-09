@@ -1847,9 +1847,11 @@ tu_ahb_external_format_resolve_supported(
 
    VkImageDrmFormatModifierExplicitCreateInfoEXT modifier_info;
    VkSubresourceLayout plane_layouts[TU_MAX_PLANE_COUNT];
-   VkResult result = vk_android_get_ahb_layout(
+   struct vk_android_drm_format_info drm = {0};
+   bool drm_from_layout = false;
+   VkResult result = vk_android_get_ahb_layout_with_format(
       const_cast<struct AHardwareBuffer *>(buffer), &modifier_info,
-      plane_layouts, TU_MAX_PLANE_COUNT);
+      plane_layouts, TU_MAX_PLANE_COUNT, &drm, &drm_from_layout);
    if (result == VK_ERROR_FEATURE_NOT_PRESENT) {
       /*
        * The metadata transport does not report authoritative plane
@@ -1859,10 +1861,10 @@ tu_ahb_external_format_resolve_supported(
        * moot here and the plane-count cross-check would reject valid
        * UBWC buffers whose vendor layouts omit the metadata plane.
        */
-      struct vk_android_drm_format_info drm;
-      if (vk_android_get_ahb_drm_format(
-             const_cast<struct AHardwareBuffer *>(buffer), format,
-             &drm) != VK_SUCCESS ||
+      if ((!drm_from_layout &&
+           vk_android_get_ahb_drm_format(
+              const_cast<struct AHardwareBuffer *>(buffer), format,
+              &drm) != VK_SUCCESS) ||
           !drm.planes_unverified ||
           !tu_drm_fourcc_matches_format(format, drm.drm_fourcc))
          return false;
@@ -4504,10 +4506,12 @@ tu_AllocateMemory(VkDevice _device,
       VkSubresourceLayout a_plane_layouts[TU_MAX_PLANE_COUNT];
       const VkSubresourceLayout *plane_layouts = a_plane_layouts;
       uint64_t modifier;
+      struct vk_android_drm_format_info drm = {0};
+      bool drm_from_layout = false;
 
-      result = vk_android_get_ahb_layout(
+      result = vk_android_get_ahb_layout_with_format(
          mem->vk.ahardware_buffer, &eci, a_plane_layouts,
-         TU_MAX_PLANE_COUNT);
+         TU_MAX_PLANE_COUNT, &drm, &drm_from_layout);
       if (result == VK_ERROR_FEATURE_NOT_PRESENT) {
          /*
           * The metadata transport identified the buffer but does not
@@ -4517,10 +4521,10 @@ tu_AllocateMemory(VkDevice _device,
           * (fourcc, modifier, dimensions), as for driver-owned
           * allocations.  Inconsistent formats fail closed.
           */
-         struct vk_android_drm_format_info drm = {0};
-         if (vk_android_get_ahb_drm_format(
-                mem->vk.ahardware_buffer, mem->image->vk.format,
-                &drm) != VK_SUCCESS ||
+         if ((!drm_from_layout &&
+              vk_android_get_ahb_drm_format(
+                 mem->vk.ahardware_buffer, mem->image->vk.format,
+                 &drm) != VK_SUCCESS) ||
              !drm.planes_unverified ||
              !tu_drm_fourcc_matches_format(mem->image->vk.format,
                                            drm.drm_fourcc) ||
