@@ -232,6 +232,32 @@ vk_android_drm_format_of(struct u_gralloc_buffer_handle *hnd,
    return VK_SUCCESS;
 }
 
+/* The vendor left the DRM fourcc unsupported or invalid, but the platform
+ * format and usage may still pin the YUV identity completely.  This is the
+ * same fallback the dedicated AHB format query applies, kept separate so the
+ * layout query can serve both answers from one metadata pass.
+ */
+static void
+vk_android_ahb_drm_format_platform_fallback(
+   const struct u_gralloc_buffer_handle *hnd,
+   const AHardwareBuffer_Desc *desc,
+   struct vk_android_drm_format_info *out)
+{
+   if (!out->fourcc_unverified || out->drm_fourcc != 0)
+      return;
+
+   uint32_t platform_fourcc =
+      vk_android_ahb_platform_fourcc(desc->format, desc->usage);
+   if (platform_fourcc == 0)
+      return;
+
+   out->drm_fourcc = vk_android_resolve_qti_ten_bit(platform_fourcc,
+                                                   out->modifier);
+   out->yuv10_mode = (enum vk_android_yuv10_mode)
+      u_gralloc_qti_get_yuv10_mode(hnd->hal_format, platform_fourcc,
+                                   out->modifier);
+}
+
 VkResult
 vk_android_get_anb_drm_format(const struct VkImageCreateInfo *pCreateInfo,
                               struct vk_android_drm_format_info *out)
@@ -273,24 +299,7 @@ vk_android_get_ahb_drm_format(struct AHardwareBuffer *buffer,
    if (result != VK_SUCCESS)
       return result;
 
-   /* The vendor left the DRM fourcc unsupported or invalid, but the platform
-    * format and usage may still pin the YUV identity completely (the same
-    * mapping the format properties path applies).  Supply the fourcc the
-    * layout recovery needs; the modifier gate in the consumer still applies,
-    * so a compressed or unknown tiling is not silently accepted.
-    */
-   if (out->fourcc_unverified && out->drm_fourcc == 0) {
-      uint32_t platform_fourcc =
-         vk_android_ahb_platform_fourcc(desc.format, desc.usage);
-      if (platform_fourcc != 0) {
-         out->drm_fourcc = vk_android_resolve_qti_ten_bit(platform_fourcc,
-                                                          out->modifier);
-         out->yuv10_mode = (enum vk_android_yuv10_mode)
-            u_gralloc_qti_get_yuv10_mode(hnd.hal_format, platform_fourcc,
-                                         out->modifier);
-      }
-   }
-
+   vk_android_ahb_drm_format_platform_fallback(&hnd, &desc, out);
    return VK_SUCCESS;
 }
 
@@ -989,6 +998,22 @@ vk_android_get_ahb_layout(
    VkImageDrmFormatModifierExplicitCreateInfoEXT *out,
    VkSubresourceLayout *out_layouts, int max_planes)
 {
+   return vk_android_get_ahb_layout_with_format(
+      ahardware_buffer, out, out_layouts, max_planes, NULL, NULL);
+}
+
+/* Unlike the ANB case the recovery handle is identical to the layout handle
+ * here, so the same basic-info answer can serve both consumers for every
+ * backend.  This halves the vendor metadata queries for compressed AHBs.
+ */
+VkResult
+vk_android_get_ahb_layout_with_format(
+   struct AHardwareBuffer *ahardware_buffer,
+   VkImageDrmFormatModifierExplicitCreateInfoEXT *out,
+   VkSubresourceLayout *out_layouts, int max_planes,
+   struct vk_android_drm_format_info *out_drm,
+   bool *out_drm_from_layout)
+{
    AHardwareBuffer_Desc description;
    const native_handle_t *handle =
       AHardwareBuffer_getNativeHandle(ahardware_buffer);
@@ -1001,10 +1026,24 @@ vk_android_get_ahb_layout(
       .hal_format = description.format,
    };
 
-   return vk_gralloc_to_drm_explicit_layout(
+   if (out_drm_from_layout)
+      *out_drm_from_layout = false;
+
+   struct u_gralloc_buffer_basic_info info = {0};
+   VkResult result = vk_gralloc_to_drm_explicit_layout(
       &gr_handle,
       vk_android_ahb_platform_fourcc(description.format, description.usage),
-      out, out_layouts, max_planes, NULL);
+      out, out_layouts, max_planes, &info);
+
+   if (out_drm != NULL && result == VK_ERROR_FEATURE_NOT_PRESENT) {
+      vk_android_drm_format_info_fill(&gr_handle, &info, out_drm);
+      vk_android_ahb_drm_format_platform_fallback(&gr_handle, &description,
+                                                  out_drm);
+      if (out_drm_from_layout)
+         *out_drm_from_layout = true;
+   }
+
+   return result;
 }
 
 /* From the Android hardware_buffer.h header:
