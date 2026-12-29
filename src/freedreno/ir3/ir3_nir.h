@@ -110,6 +110,9 @@ bool ir3_nir_can_lower_to_ldg_k(nir_intrinsic_instr *intrin);
 bool ir3_nir_fixup_load_const_ir3(nir_shader *nir);
 bool ir3_nir_opt_preamble(nir_shader *nir, struct ir3_shader_variant *v);
 bool ir3_nir_opt_prefetch_descriptors(nir_shader *nir, struct ir3_shader_variant *v);
+bool ir3_nir_opt_uniform_ssbo_loads(nir_shader *shader);
+bool ir3_nir_balance_ssbo_loads(nir_shader *shader,
+                                const struct ir3_compiler *compiler);
 bool ir3_nir_lower_preamble(nir_shader *nir, struct ir3_shader_variant *v);
 
 nir_def *ir3_nir_try_propagate_bit_shift(nir_builder *b,
@@ -229,6 +232,43 @@ ir3_nir_is_prefetchable(nir_intrinsic_instr *intr)
 }
 
 bool ir3_nir_is_preamble_speculatable(nir_shader *s);
+
+static inline bool
+ir3_nir_is_isam_ssbo_load(const nir_intrinsic_instr *intr,
+                          const struct ir3_compiler *compiler)
+{
+   if (intr->intrinsic != nir_intrinsic_load_ssbo_ir3)
+      return false;
+
+   enum gl_access_qualifier access = nir_intrinsic_access(intr);
+   return compiler->has_isam_ssbo && (access & ACCESS_CAN_REORDER) &&
+          !(access & ACCESS_BYPASS_TP_HINT_IR3) &&
+          (intr->def.num_components == 1 || compiler->info->props.has_isam_v) &&
+          !(compiler->options.storage_8bit && intr->def.bit_size == 8);
+}
+
+/* Return the first block after the preamble. ir3_nir_lower_preamble puts the
+ * preamble at the start of the main function, into an if with a
+ * preamble_start_ir3 condition. Without a preamble, return the start block.
+ */
+static inline nir_block *
+ir3_nir_after_preamble(nir_function_impl *impl)
+{
+   nir_block *block = nir_start_block(impl);
+
+   nir_if *nif = nir_block_get_following_if(block);
+   if (nif && nir_src_is_intrinsic(nif->condition) &&
+       nir_def_as_intrinsic(nif->condition.ssa)->intrinsic ==
+          nir_intrinsic_preamble_start_ir3)
+      return nir_cf_node_as_block(nir_cf_node_next(&nif->cf_node));
+
+   return block;
+}
+
+/* Visit the blocks after the preamble, in source-code order. */
+#define ir3_nir_foreach_main_block(block, impl)                                \
+   for (nir_block *block = ir3_nir_after_preamble(impl); block != NULL;        \
+        block = nir_block_cf_tree_next(block))
 
 ENDC;
 

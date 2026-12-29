@@ -1989,14 +1989,7 @@ emit_intrinsic_load_ssbo(struct ir3_context *ctx,
    assert(nir_intrinsic_offset_shift(intr) ==
           util_logbase2(intr->def.bit_size / 8));
 
-   /* Note: we can only use isam for vectorized loads/stores if isam.v is
-    * available.
-    * Note: isam also can't handle 8-bit loads.
-    */
-   if (!(nir_intrinsic_access(intr) & ACCESS_CAN_REORDER) ||
-       (intr->def.num_components > 1 && !ctx->compiler->info->props.has_isam_v) ||
-       (ctx->compiler->options.storage_8bit && intr->def.bit_size == 8) ||
-       !ctx->compiler->has_isam_ssbo) {
+   if (!ir3_nir_is_isam_ssbo_load(intr, ctx->compiler)) {
       ctx->funcs->emit_intrinsic_load_ssbo(ctx, intr, dst);
       return;
    }

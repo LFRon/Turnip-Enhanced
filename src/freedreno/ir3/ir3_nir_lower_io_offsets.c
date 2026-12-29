@@ -385,8 +385,7 @@ ir3_nir_max_imm_offset(nir_intrinsic_instr *intrin, const void *data)
    case nir_intrinsic_load_ssbo_ir3:
       if (!compiler->info->props.has_ssbo_imm_offsets)
          return 0;
-      if ((nir_intrinsic_access(intrin) & ACCESS_CAN_REORDER) &&
-          !(compiler->options.storage_8bit && intrin->def.bit_size == 8))
+      if (ir3_nir_is_isam_ssbo_load(intrin, compiler))
          return 255; /* isam.v */
       return 127;    /* ldib.b */
    case nir_intrinsic_store_ssbo_ir3:

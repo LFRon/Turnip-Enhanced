@@ -1297,6 +1297,13 @@ enum gl_access_qualifier
     * features.
     */
    ACCESS_IS_SPECULATED = (1 << 23),
+
+   /**
+    * Hint that the load should not use the texture processor (TP). ir3 emits
+    * a read-only SSBO load with this flag as ldib instead of isam. The result
+    * is the same, only the performance changes.
+    */
+   ACCESS_BYPASS_TP_HINT_IR3 = (1 << 24),
 };
 
 enum gl_tess_spacing

@@ -608,7 +608,7 @@ ir3_lower_imm_offset(struct ir3_context *ctx, nir_intrinsic_instr *intr,
    nir_const_value *nir_const_offset = nir_src_as_const_value(*offset_src);
    int base = nir_intrinsic_base(intr);
    unsigned imm_offset_bound = (1 << imm_offset_bits);
-   assert(base >= 0 && base < imm_offset_bound);
+   assert(base >= 0);
 
    if (nir_const_offset) {
       /* If both the offset and the base (immed offset) are constants, lower the
@@ -623,5 +623,18 @@ ir3_lower_imm_offset(struct ir3_context *ctx, nir_intrinsic_instr *intr,
    } else {
       *offset = ir3_get_src(ctx, offset_src)[0];
       *imm_offset = base;
+
+      /* The base can be too large for the instruction. For example,
+       * ir3_nir_max_imm_offset allows a larger base for isam than for ldib,
+       * and ACCESS_BYPASS_TP_HINT_IR3 can move a load from isam to ldib after
+       * the base is set. Then add the high part of the base to the offset.
+       */
+      if (base >= imm_offset_bound) {
+         *offset = ir3_ADD_U(
+            &ctx->build, *offset, 0,
+            create_immed(&ctx->build, ROUND_DOWN_TO(base, imm_offset_bound)),
+            0);
+         *imm_offset = base % imm_offset_bound;
+      }
    }
 }

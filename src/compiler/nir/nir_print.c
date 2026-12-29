@@ -913,6 +913,7 @@ print_access(enum gl_access_qualifier access, print_state *state, const char *se
       { ACCESS_ISTREAM_PAN, "istream-pan" },
       { ACCESS_ESTREAM_PAN, "estream-pan" },
       { ACCESS_IS_SPECULATED, "is-speculated" },
+      { ACCESS_BYPASS_TP_HINT_IR3, "bypass-tp-hint-ir3" },
    };
 
    bool first = true;

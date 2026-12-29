@@ -216,17 +216,7 @@ lower_tex_prefetch_func(nir_function_impl *impl, ir3_prefetch_state *state)
     * corresponds to the first block in the original program and texture fetches
     * in the preamble are never pre-dispatchable.
     */
-   nir_block *block = nir_start_block(impl);
-
-   nir_if *nif = nir_block_get_following_if(block);
-   if (nif) {
-      nir_instr *cond = nir_def_instr(nif->condition.ssa);
-      if (cond->type == nir_instr_type_intrinsic &&
-          nir_instr_as_intrinsic(cond)->intrinsic ==
-          nir_intrinsic_preamble_start_ir3) {
-         block = nir_cf_node_as_block(nir_cf_node_next(&nif->cf_node));
-      }
-   }
+   nir_block *block = ir3_nir_after_preamble(impl);
 
    bool progress = lower_tex_prefetch_block(block, state);
 
