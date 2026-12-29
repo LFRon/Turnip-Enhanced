@@ -278,6 +278,73 @@ avoid_instr(const nir_instr *instr, const void *data)
    return intrin->intrinsic == nir_intrinsic_bindless_resource_ir3;
 }
 
+/* An early preamble runs before any wave of the draw/dispatch is launched, even
+ * when no wave is launched at all, and has no GPRs. So it can only contain
+ * speculatable loads and instructions whose results live in shared registers.
+ * A single instruction that breaks this turns the whole preamble into a late
+ * one, where the first wave executes it while every other wave of the draw
+ * waits. That stall costs far more than hoisting the instruction saves, so on
+ * GPUs with early preamble keep such instructions (and everything derived from
+ * them) in the main shader:
+ *
+ * - texture/image/SSBO instructions, which always write GPRs;
+ * - loads that are not ACCESS_CAN_SPECULATE.
+ */
+static bool
+can_move_instr(const nir_instr *instr, const void *data)
+{
+   const struct ir3_shader_variant *v = data;
+
+   if (!v->compiler->info->props.has_early_preamble ||
+       (ir3_shader_debug & IR3_DBG_NOEARLYPREAMBLE))
+      return true;
+
+   /* Fragment and compute shaders usually have many invocations per draw or
+    * dispatch, so hoisting uniform loads into a late preamble can still be a
+    * net win.  Keep the early-preamble restrictions for the geometry stages,
+    * where draw-heavy workloads are dominated by per-draw preamble overhead.
+    */
+   if (v->type == MESA_SHADER_FRAGMENT ||
+       mesa_shader_stage_is_compute(v->type))
+      return true;
+
+   if (instr->type == nir_instr_type_tex)
+      return false;
+
+   if (instr->type != nir_instr_type_intrinsic)
+      return true;
+
+   nir_intrinsic_instr *intrin = nir_instr_as_intrinsic(instr);
+
+   /* An early preamble also runs for draws/dispatches that launch no waves,
+    * so it may only contain loads that are safe to speculate.
+    */
+   if (nir_intrinsic_has_access(intrin) &&
+       !(nir_intrinsic_access(intrin) & ACCESS_CAN_SPECULATE))
+      return false;
+
+   switch (intrin->intrinsic) {
+   case nir_intrinsic_image_levels:
+   case nir_intrinsic_bindless_image_levels:
+   case nir_intrinsic_image_samples:
+   case nir_intrinsic_bindless_image_samples:
+   case nir_intrinsic_image_size:
+   case nir_intrinsic_bindless_image_size:
+   case nir_intrinsic_image_load:
+   case nir_intrinsic_bindless_image_load:
+   case nir_intrinsic_image_samples_identical:
+   case nir_intrinsic_get_ssbo_size:
+   case nir_intrinsic_load_ssbo:
+   case nir_intrinsic_load_ssbo_ir3:
+      return false;
+   case nir_intrinsic_load_global_offset:
+      /* ldg.k writes the const file directly. */
+      return ir3_nir_can_lower_to_ldg_k(intrin);
+   default:
+      return true;
+   }
+}
+
 bool
 ir3_nir_opt_preamble(nir_shader *nir, struct ir3_shader_variant *v)
 {
@@ -303,6 +370,7 @@ ir3_nir_opt_preamble(nir_shader *nir, struct ir3_shader_variant *v)
       .preamble_storage_size[nir_preamble_class_general] = max_size,
       .instr_cost_cb = instr_cost,
       .avoid_instr_cb = avoid_instr,
+      .can_move_instr_cb = can_move_instr,
       .rewrite_cost_cb = rewrite_cost,
       .cb_data = v,
    };
@@ -723,6 +791,42 @@ should_prefetch_descriptor(nir_def *desc)
    return desc != NULL && ir3_bindless_resource(nir_src_for_ssa(desc));
 }
 
+static bool
+preamble_impl_is_speculatable(nir_function_impl *preamble)
+{
+   nir_foreach_block (block, preamble) {
+      nir_foreach_instr (instr, block) {
+         if (instr->type != nir_instr_type_intrinsic)
+            continue;
+
+         nir_intrinsic_instr *intrin = nir_instr_as_intrinsic(instr);
+         if (nir_intrinsic_has_access(intrin) &&
+             !(nir_intrinsic_access(intrin) & ACCESS_CAN_SPECULATE))
+            return false;
+      }
+   }
+
+   return true;
+}
+
+/* The prefetch instructions take the descriptor index either as an 8-bit
+ * immediate (cat6, and cat5 with a1.x) or in a normal register. Return
+ * whether no register is needed for this descriptor.
+ */
+static bool
+prefetch_index_is_immediate(nir_def *desc)
+{
+   if (!desc)
+      return true;
+
+   nir_intrinsic_instr *bindless = ir3_bindless_resource(nir_src_for_ssa(desc));
+   if (!bindless)
+      return true;
+
+   return nir_src_is_const(bindless->src[0]) &&
+          nir_src_as_uint(bindless->src[0]) < 256;
+}
+
 /* Prefetch descriptors in the preamble. This is an optimization introduced on
  * a7xx, mainly useful when the preamble is an early preamble, and replaces the
  * use of CP_LOAD_STATE on a6xx to prefetch descriptors in HLSQ.
@@ -755,6 +859,14 @@ ir3_nir_opt_prefetch_descriptors(nir_shader *nir, struct ir3_shader_variant *v)
    struct prefetch_state state = {
       .max_prefetches = max_prefetches,
    };
+
+   /* See below: on GPUs with early preamble, don't let a prefetch be the
+    * reason the preamble can't be early.
+    */
+   bool keep_early_preamble =
+      v->compiler->info->props.has_early_preamble &&
+      !(ir3_shader_debug & IR3_DBG_NOEARLYPREAMBLE) &&
+      (!preamble || preamble_impl_is_speculatable(preamble));
 
    nir_def **preamble_defs =
       calloc(const_state->allocs.consts[IR3_CONST_ALLOC_PREAMBLE].size_vec4 * 4,
@@ -801,9 +913,23 @@ ir3_nir_opt_prefetch_descriptors(nir_shader *nir, struct ir3_shader_variant *v)
              !ir3_def_is_rematerializable_for_preamble(descs[1], preamble_defs))
             continue;
 
+         /* An early preamble has no GPRs: if the index of the descriptor has
+          * to be passed in a register, the prefetch turns the whole preamble
+          * into a late one, where every other wave waits for the first one to
+          * execute it. A prefetch is only a hint, so drop it instead.
+          */
+         if (keep_early_preamble &&
+             (!prefetch_index_is_immediate(descs[0]) ||
+              !prefetch_index_is_immediate(descs[1])))
+            continue;
+
          bool is_speculatable =
             (!descs[0] || is_descriptor_prefetch_speculatable(descs[0])) &&
             (!descs[1] || is_descriptor_prefetch_speculatable(descs[1]));
+
+         /* Likewise, an early preamble must be speculatable as a whole. */
+         if (keep_early_preamble && !is_speculatable)
+            continue;
 
          /* If the preamble hasn't been created then this descriptor isn't a
           * duplicate and we will definitely insert an instruction, so create

@@ -7582,6 +7582,13 @@ typedef struct nir_opt_preamble_options {
     */
    nir_instr_filter_cb avoid_instr_cb;
 
+   /* Optional. Return false for instructions which must stay in the main
+    * shader, e.g. because the backend can only execute a restricted set of
+    * operations in its preamble. Nothing depending on such an instruction
+    * can be moved either. load_const and undef are never passed.
+    */
+   nir_instr_filter_cb can_move_instr_cb;
+
    const void *cb_data;
 } nir_opt_preamble_options;
 
