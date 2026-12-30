@@ -114,11 +114,12 @@ load_bounds(VOID_REF ids, uint32_t iter, uint32_t task_index, uint32_t lds_base,
 }
 
 float
-combined_node_cost(uint32_t lds_base, uint32_t i, uint32_t j)
+combined_node_cost(vk_aabb bounds_i, uint32_t lds_base, uint32_t j)
 {
+   vk_aabb bounds_j = shared_bounds[j - lds_base];
    vk_aabb combined_bounds;
-   combined_bounds.min = min(shared_bounds[i - lds_base].min, shared_bounds[j - lds_base].min);
-   combined_bounds.max = max(shared_bounds[i - lds_base].max, shared_bounds[j - lds_base].max);
+   combined_bounds.min = min(bounds_i.min, bounds_j.min);
+   combined_bounds.max = max(bounds_i.max, bounds_j.max);
    return aabb_half_surface_area(combined_bounds);
 }
 
@@ -203,40 +204,40 @@ main(void)
             min(current_task_count, base_index + gl_WorkGroupSize.x + 2 * PLOC_NEIGHBOURHOOD);
          uint32_t lds_base = base_index - double_neighbourhood_overlap;
 
-         load_bounds(src_ids, iter, task_index, lds_base, neighbourhood_overlap, search_bound);
-
-         for (uint32_t i = gl_LocalInvocationID.x; i < NUM_PLOC_LDS_ITEMS; i += gl_WorkGroupSize.x)
-            nearest_neighbour_indices[i] = 0xFFFFFFFF;
-         barrier();
-
-         for (uint32_t i = task_index - double_neighbourhood_overlap; i < write_bound;
-              i += gl_WorkGroupSize.x) {
-            uint32_t right_bound = min(search_bound - 1 - i, PLOC_NEIGHBOURHOOD);
-
-            uint32_t fallback_pair = i == 0 ? (i + 1) : (i - 1);
-            uint32_t min_offset = encode_neighbour_offset(INFINITY, i, fallback_pair);
-
-            for (uint32_t j = max(i + 1, base_index - neighbourhood_overlap); j <= i + right_bound;
-                 ++j) {
-
-               float sah = combined_node_cost(lds_base, i, j);
-               uint32_t i_encoded_offset = encode_neighbour_offset(sah, i, j);
-               uint32_t j_encoded_offset = encode_neighbour_offset(sah, j, i);
-               min_offset = min(min_offset, i_encoded_offset);
-               atomicMin(nearest_neighbour_indices[j - lds_base], j_encoded_offset);
-            }
-            if (i >= base_index - neighbourhood_overlap)
-               atomicMin(nearest_neighbour_indices[i - lds_base], min_offset);
-         }
-
-         if (gl_LocalInvocationID.x == 0)
+         if (gl_LocalInvocationIndex == 0)
             shared_aggregate_sum = 0;
+         load_bounds(src_ids, iter, task_index, lds_base, neighbourhood_overlap, search_bound);
          barrier();
 
-         for (uint32_t i = task_index - neighbourhood_overlap; i < write_bound;
-              i += gl_WorkGroupSize.x) {
+         /* Find the nearest neighbour for every task that can be referenced by
+          * this workgroup's merge pass.  Computing each entry independently
+          * avoids the pair-wise shared-memory atomicMin contention of the
+          * original implementation.  The searched window and comparator order
+          * are identical to the pair-wise form.
+          */
+         uint32_t first_i = base_index - neighbourhood_overlap;
+         uint32_t first_idx = first_i - lds_base;
+         for (uint32_t idx = first_idx + gl_LocalInvocationIndex;
+              idx < write_bound - lds_base; idx += gl_WorkGroupSize.x) {
+            uint32_t i = lds_base + idx;
+            vk_aabb bounds_i = shared_bounds[idx];
+            uint32_t fallback_pair = i == 0 ? (i + 1) : (i - 1);
+            uint32_t best_offset = encode_neighbour_offset(INFINITY, i, fallback_pair);
+
+            int32_t j_start = max(int32_t(i) - PLOC_NEIGHBOURHOOD, 0);
+            int32_t j_end = min(int32_t(i) + PLOC_NEIGHBOURHOOD,
+                                int32_t(current_task_count) - 1);
+            for (int32_t j = j_start; j <= j_end; ++j) {
+               if (uint32_t(j) == i)
+                  continue;
+               uint32_t j_index = uint32_t(j);
+               float sah = combined_node_cost(bounds_i, lds_base, j_index);
+               best_offset = min(best_offset, encode_neighbour_offset(sah, i, j_index));
+            }
+
             uint32_t left_bound = min(i, PLOC_NEIGHBOURHOOD);
-            uint32_t right_bound = min(search_bound - 1 - i, PLOC_NEIGHBOURHOOD);
+            uint32_t right_bound =
+               min(current_task_count - 1 - i, PLOC_NEIGHBOURHOOD);
             /*
              * Workaround for a worst-case scenario in PLOC: If the combined area of
              * all nodes (in the neighbourhood) is the same, then the chosen nearest
@@ -248,20 +249,18 @@ main(void)
              */
             uint32_t preferred_pair;
             if ((i & 1) != 0)
-               preferred_pair = i - min(left_bound, 1);
+               preferred_pair = i - min(left_bound, 1u);
             else
-               preferred_pair = i + min(right_bound, 1);
+               preferred_pair = i + min(right_bound, 1u);
 
             if (preferred_pair != i) {
-               uint32_t encoded_min_sah =
-                  nearest_neighbour_indices[i - lds_base] & (~PLOC_OFFSET_MASK);
-               float sah = combined_node_cost(lds_base, i, preferred_pair);
+               uint32_t encoded_min_sah = best_offset & (~PLOC_OFFSET_MASK);
+               float sah = combined_node_cost(bounds_i, lds_base, preferred_pair);
                uint32_t encoded_sah = floatBitsToUint(sah) & (~PLOC_OFFSET_MASK);
-               uint32_t encoded_offset = encode_neighbour_offset(sah, i, preferred_pair);
-               if (encoded_sah <= encoded_min_sah) {
-                  nearest_neighbour_indices[i - lds_base] = encoded_offset;
-               }
+               if (encoded_sah <= encoded_min_sah)
+                  best_offset = encode_neighbour_offset(sah, i, preferred_pair);
             }
+            nearest_neighbour_indices[idx] = best_offset;
          }
          barrier();
 
