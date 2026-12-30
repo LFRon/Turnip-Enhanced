@@ -725,14 +725,22 @@ morton_generate(VkCommandBuffer commandBuffer, struct vk_device *device,
 
    VkResult result;
    if (build_flags & VK_BUILD_FLAG_64BIT_KEYS) {
+      const uint32_t *spirv = device->as_build_ops->morton64_spirv_override ?
+                                 device->as_build_ops->morton64_spirv_override : morton64_spv;
+      const uint32_t spirv_size = device->as_build_ops->morton64_spirv_override ?
+                                      device->as_build_ops->morton64_spirv_override_size : sizeof(morton64_spv);
       result = vk_get_bvh_build_pipeline_spv(device, meta, VK_META_OBJECT_KEY_MORTON,
-                                             morton64_spv, sizeof(morton64_spv),
+                                             spirv, spirv_size,
                                              sizeof(struct morton_sort_args), args,
                                              build_flags, &pipeline,
                                              false /* unaligned_dispatch */);
    } else {
+      const uint32_t *spirv = device->as_build_ops->morton32_spirv_override ?
+                                 device->as_build_ops->morton32_spirv_override : morton32_spv;
+      const uint32_t spirv_size = device->as_build_ops->morton32_spirv_override ?
+                                      device->as_build_ops->morton32_spirv_override_size : sizeof(morton32_spv);
       result = vk_get_bvh_build_pipeline_spv(device, meta, VK_META_OBJECT_KEY_MORTON,
-                                             morton32_spv, sizeof(morton32_spv),
+                                             spirv, spirv_size,
                                              sizeof(struct morton_sort_args), args,
                                              build_flags, &pipeline,
                                              false /* unaligned_dispatch */);

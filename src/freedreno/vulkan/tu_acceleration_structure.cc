@@ -44,6 +44,14 @@ static const uint32_t copy_spv[] = {
 #include "bvh/copy.spv.h"
 };
 
+static const uint32_t tu_morton32_spv[] = {
+#include "bvh/tu_morton_sort_32.spv.h"
+};
+
+static const uint32_t tu_morton64_spv[] = {
+#include "bvh/tu_morton_sort_64.spv.h"
+};
+
 static_assert(sizeof(struct tu_instance_descriptor) == AS_RECORD_SIZE);
 static_assert(sizeof(struct tu_accel_struct_header) == AS_RECORD_SIZE);
 static_assert(sizeof(struct tu_internal_node) == AS_NODE_SIZE);
@@ -320,6 +328,10 @@ const struct vk_acceleration_structure_build_ops tu_as_build_ops = {
    .get_as_size = get_bvh_size,
    .init_scratch = tu_init_scratch,
    .encode = tu_encode,
+   .morton32_spirv_override = tu_morton32_spv,
+   .morton32_spirv_override_size = sizeof(tu_morton32_spv),
+   .morton64_spirv_override = tu_morton64_spv,
+   .morton64_spirv_override_size = sizeof(tu_morton64_spv),
 };
 
 struct tu_saved_compute_state {

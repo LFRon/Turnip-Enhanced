@@ -35,6 +35,16 @@ bvh_shaders = [
     'copy',
     []
   ],
+  [
+    'morton_sort.comp',
+    'tu_morton_sort_32',
+    [],
+  ],
+  [
+    'morton_sort.comp',
+    'tu_morton_sort_64',
+    ['MORTON_SORT_KEY64=1'],
+  ],
 ]
 
 tu_bvh_include_dir = dir_source_root + '/src/freedreno/vulkan/bvh'
