@@ -100,7 +100,7 @@ libfreedreno_ir3_files = files(
   'ir3_nir.c',
   'ir3_nir.h',
   'ir3_nir_analyze_ubo_ranges.c',
-  'ir3_nir_balance_ssbo_loads.c',
+  'ir3_nir_balance_tp_loads.c',
   'ir3_nir_lower_64b.c',
   'ir3_nir_lower_driver_params_to_ubo.c',
   'ir3_nir_lower_load_barycentric_at_offset.c',

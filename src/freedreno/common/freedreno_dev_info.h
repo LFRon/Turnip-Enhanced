@@ -340,11 +340,11 @@ struct fd_dev_info {
       /* Prefer ldib for read-only SSBO vector loads with a uniform address. */
       bool use_ldib_for_uniform_ssbo_loads;
 
-      /* Whether to move the loads of some read-only SSBOs from isam to ldib,
+      /* Whether to move some read-only SSBO and image loads from isam to ldib,
        * so that the loads use both the texture processor and the SP
        * load/store path. Starts to be beneficial from A740.
        */
-      bool balance_ssbo_loads;
+      bool balance_tp_loads;
 
       /* Whether isam/stib/ldib have immediate offsets. */
       bool has_ssbo_imm_offsets;

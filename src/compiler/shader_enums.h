@@ -1300,8 +1300,8 @@ enum gl_access_qualifier
 
    /**
     * Hint that the load should not use the texture processor (TP). ir3 emits
-    * a read-only SSBO load with this flag as ldib instead of isam. The result
-    * is the same, only the performance changes.
+    * a read-only SSBO or image load with this flag as ldib instead of isam.
+    * The result is the same, only the performance changes.
     */
    ACCESS_BYPASS_TP_HINT_IR3 = (1 << 24),
 };

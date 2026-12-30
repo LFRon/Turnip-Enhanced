@@ -6,23 +6,24 @@
 #include "ir3_nir.h"
 
 /*
- * The backend has two instructions for a read-only SSBO load. isam goes
- * through the texture processor (TP), like texture samples. With ldib, the
- * shader processor (SP) sends the load to UCHE itself, without the TP. isam is
- * used by default. If a shader has many buffer loads and texture
- * instructions, the TP is the bottleneck, while the SP could send more loads.
+ * The backend has two instructions for a read-only SSBO or image load. isam
+ * goes through the texture processor (TP), like texture samples. With ldib,
+ * the shader processor (SP) sends the load to UCHE itself, without the TP.
+ * isam is used by default for read-only SSBO and image loads. If a shader has
+ * many such loads and texture instructions, the TP is the bottleneck, while
+ * the SP could send more loads.
  *
  * This pass moves loads to ldib, by adding ACCESS_BYPASS_TP_HINT_IR3, until
  * the moved loads are LDIB_SHARE_PCT of the TP instructions. It moves whole
- * buffers, the buffers with the fewest loads first. If the next buffer does
- * not fit, it moves only the first loads of that buffer, in program order. A
- * load in a loop counts once for each iteration. Keeping loads from the same
- * buffer together helps preserve cache locality.
+ * buffers and images, the ones with the fewest loads first. If the next buffer
+ * or image does not fit, it moves only the first loads of that one, in program
+ * order. A load in a loop counts once for each iteration. Keeping loads from
+ * the same buffer or image together helps preserve cache locality.
  */
 
 #define LDIB_SHARE_PCT 30
 
-#define MAX_BUFFERS 32
+#define MAX_GROUPS 64
 
 /* With fewer loads, the TP is not busy enough. */
 #define MIN_LOADS 8
@@ -33,45 +34,64 @@
 /* Maximum weight of one instruction. This prevents an overflow. */
 #define MAX_WEIGHT 4096
 
-/* Loads with the same key use the same buffer. */
-struct buffer_key {
-   /* Constant buffer index, or SSA index of a non-constant buffer index. */
+/* Loads with the same key use the same buffer or image. */
+struct load_key {
+   /* Constant buffer/image index, or SSA index of a non-constant index. */
    unsigned index;
    unsigned is_const : 1;
    unsigned bindless : 1;
+   unsigned is_image : 1;
    /* Descriptor set of a bindless descriptor. */
    unsigned set : 3;
 };
 
-struct ssbo_buffer {
-   struct buffer_key key;
+struct load_group {
+   struct load_key key;
    unsigned num_loads;
    bool use_ldib;
 };
 
 struct balance_state {
    const struct ir3_compiler *compiler;
-   struct ssbo_buffer buffers[MAX_BUFFERS];
-   unsigned num_buffers;
+   struct load_group groups[MAX_GROUPS];
+   unsigned num_groups;
    unsigned num_loads;
    unsigned num_tex;
    bool overflow;
 
-   /* Buffer that is only partially moved to ldib: its first loads move until
+   /* Group that is only partially moved to ldib: its first loads move until
     * their weight reaches partial_budget.
     */
-   struct ssbo_buffer *partial;
+   struct load_group *partial;
    unsigned partial_budget;
    unsigned partial_limit;
 };
 
+static bool
+is_balanceable_tp_load(nir_intrinsic_instr *intr,
+                       const struct ir3_compiler *compiler)
+{
+   switch (intr->intrinsic) {
+   case nir_intrinsic_load_ssbo_ir3:
+      return ir3_nir_is_isam_ssbo_load(intr, compiler);
+   case nir_intrinsic_image_load:
+   case nir_intrinsic_bindless_image_load:
+      return ir3_nir_is_isam_image_load(intr);
+   default:
+      return false;
+   }
+}
+
 /* Loads from the same descriptor get the same key, also if the descriptor
  * index is not a constant.
  */
-static struct buffer_key
-get_buffer_key(nir_intrinsic_instr *intr)
+static struct load_key
+get_load_key(nir_intrinsic_instr *intr)
 {
-   struct buffer_key key = {0};
+   struct load_key key = {0};
+   key.is_image = intr->intrinsic == nir_intrinsic_image_load ||
+                  intr->intrinsic == nir_intrinsic_bindless_image_load;
+
    nir_src *index = &intr->src[0];
 
    nir_intrinsic_instr *res = ir3_bindless_resource(intr->src[0]);
@@ -87,31 +107,32 @@ get_buffer_key(nir_intrinsic_instr *intr)
 }
 
 static bool
-buffer_key_equal(struct buffer_key a, struct buffer_key b)
+load_key_equal(struct load_key a, struct load_key b)
 {
    return a.index == b.index && a.is_const == b.is_const &&
-          a.bindless == b.bindless && a.set == b.set;
+          a.bindless == b.bindless && a.is_image == b.is_image &&
+          a.set == b.set;
 }
 
-static struct ssbo_buffer *
-get_buffer(struct balance_state *state, struct buffer_key key, bool create)
+static struct load_group *
+get_group(struct balance_state *state, struct load_key key, bool create)
 {
-   for (unsigned i = 0; i < state->num_buffers; i++) {
-      if (buffer_key_equal(state->buffers[i].key, key))
-         return &state->buffers[i];
+   for (unsigned i = 0; i < state->num_groups; i++) {
+      if (load_key_equal(state->groups[i].key, key))
+         return &state->groups[i];
    }
 
    if (!create)
       return NULL;
 
-   if (state->num_buffers == MAX_BUFFERS) {
+   if (state->num_groups == MAX_GROUPS) {
       state->overflow = true;
       return NULL;
    }
 
-   struct ssbo_buffer *buf = &state->buffers[state->num_buffers++];
-   *buf = (struct ssbo_buffer){.key = key};
-   return buf;
+   struct load_group *group = &state->groups[state->num_groups++];
+   *group = (struct load_group){.key = key};
+   return group;
 }
 
 /* Get how often the instructions in a block run, relative to the start of
@@ -163,44 +184,44 @@ count_loads(nir_shader *shader, struct balance_state *state)
                continue;
 
             nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
-            if (!ir3_nir_is_isam_ssbo_load(intr, state->compiler))
+            if (!is_balanceable_tp_load(intr, state->compiler))
                continue;
 
-            struct ssbo_buffer *buf =
-               get_buffer(state, get_buffer_key(intr), true);
-            if (!buf)
+            struct load_group *group =
+               get_group(state, get_load_key(intr), true);
+            if (!group)
                return;
 
-            buf->num_loads += weight;
+            group->num_loads += weight;
             state->num_loads += weight;
          }
       }
    }
 }
 
-/* Select the buffers to move to ldib, the buffer with the fewest loads first.
- * Move whole buffers while they fit into LDIB_SHARE_PCT of the TP
- * instructions. Of the next buffer, move only as many loads as still fit.
+/* Select the groups to move to ldib, the one with the fewest loads first.
+ * Move whole groups while they fit into LDIB_SHARE_PCT of the TP
+ * instructions. Of the next group, move only as many loads as still fit.
  */
 static bool
-select_ldib_buffers(struct balance_state *state)
+select_ldib_groups(struct balance_state *state)
 {
    uint64_t total = (uint64_t)state->num_loads + state->num_tex;
    unsigned budget = total * LDIB_SHARE_PCT / 100;
    bool progress = false;
 
-   for (unsigned n = 0; n < state->num_buffers && budget > 0; n++) {
-      struct ssbo_buffer *smallest = NULL;
-      for (unsigned i = 0; i < state->num_buffers; i++) {
-         struct ssbo_buffer *buf = &state->buffers[i];
-         if (!buf->use_ldib &&
-             (!smallest || buf->num_loads < smallest->num_loads))
-            smallest = buf;
+   for (unsigned n = 0; n < state->num_groups && budget > 0; n++) {
+      struct load_group *smallest = NULL;
+      for (unsigned i = 0; i < state->num_groups; i++) {
+         struct load_group *group = &state->groups[i];
+         if (!group->use_ldib &&
+             (!smallest || group->num_loads < smallest->num_loads))
+            smallest = group;
       }
 
-      /* Keep at least half of the loads of the last buffer on isam. */
+      /* Keep at least half of the loads of the last group on isam. */
       unsigned max = smallest->num_loads;
-      if (n == state->num_buffers - 1)
+      if (n == state->num_groups - 1)
          max /= 2;
 
       if (max < smallest->num_loads || budget < smallest->num_loads) {
@@ -231,24 +252,24 @@ move_loads_to_ldib(nir_function_impl *impl, struct balance_state *state)
             continue;
 
          nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
-         if (!ir3_nir_is_isam_ssbo_load(intr, state->compiler))
+         if (!is_balanceable_tp_load(intr, state->compiler))
             continue;
 
-         struct ssbo_buffer *buf =
-            get_buffer(state, get_buffer_key(intr), false);
-         if (!buf)
+         struct load_group *group =
+            get_group(state, get_load_key(intr), false);
+         if (!group)
             continue;
 
-         if (buf == state->partial) {
+         if (group == state->partial) {
             /* Allow rounding to the nearest load, but never move more
-             * than half of the last buffer.
+             * than half of the last group.
              */
             if (weight > state->partial_limit ||
                 weight >= 2 * state->partial_budget)
                continue;
             state->partial_limit -= weight;
             state->partial_budget -= MIN2(weight, state->partial_budget);
-         } else if (!buf->use_ldib) {
+         } else if (!group->use_ldib) {
             continue;
          }
 
@@ -262,7 +283,7 @@ move_loads_to_ldib(nir_function_impl *impl, struct balance_state *state)
 }
 
 bool
-ir3_nir_balance_ssbo_loads(nir_shader *shader, const struct ir3_compiler *compiler)
+ir3_nir_balance_tp_loads(nir_shader *shader, const struct ir3_compiler *compiler)
 {
    struct balance_state state = {.compiler = compiler};
 
@@ -271,7 +292,7 @@ ir3_nir_balance_ssbo_loads(nir_shader *shader, const struct ir3_compiler *compil
    if (state.overflow || state.num_loads < MIN_LOADS)
       return false;
 
-   if (!select_ldib_buffers(&state))
+   if (!select_ldib_groups(&state))
       return false;
 
    bool progress = false;

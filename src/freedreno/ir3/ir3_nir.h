@@ -111,8 +111,8 @@ bool ir3_nir_fixup_load_const_ir3(nir_shader *nir);
 bool ir3_nir_opt_preamble(nir_shader *nir, struct ir3_shader_variant *v);
 bool ir3_nir_opt_prefetch_descriptors(nir_shader *nir, struct ir3_shader_variant *v);
 bool ir3_nir_opt_uniform_ssbo_loads(nir_shader *shader);
-bool ir3_nir_balance_ssbo_loads(nir_shader *shader,
-                                const struct ir3_compiler *compiler);
+bool ir3_nir_balance_tp_loads(nir_shader *shader,
+                              const struct ir3_compiler *compiler);
 bool ir3_nir_lower_preamble(nir_shader *nir, struct ir3_shader_variant *v);
 
 nir_def *ir3_nir_try_propagate_bit_shift(nir_builder *b,
@@ -245,6 +245,25 @@ ir3_nir_is_isam_ssbo_load(const nir_intrinsic_instr *intr,
           !(access & ACCESS_BYPASS_TP_HINT_IR3) &&
           (intr->def.num_components == 1 || compiler->info->props.has_isam_v) &&
           !(compiler->options.storage_8bit && intr->def.bit_size == 8);
+}
+
+static inline bool
+ir3_nir_is_isam_image_load(const nir_intrinsic_instr *intr)
+{
+   if (intr->intrinsic != nir_intrinsic_image_load &&
+       intr->intrinsic != nir_intrinsic_bindless_image_load)
+      return false;
+
+   enum gl_access_qualifier access = nir_intrinsic_access(intr);
+   if (!(access & ACCESS_CAN_REORDER) ||
+       (access & ACCESS_BYPASS_TP_HINT_IR3))
+      return false;
+
+   /* The compiler uses ldib directly for non-bindless, non-constant image
+    * indices, so those loads do not use the TP.
+    */
+   return ir3_bindless_resource(intr->src[0]) ||
+          nir_src_is_const(intr->src[0]);
 }
 
 /* Return the first block after the preamble. ir3_nir_lower_preamble puts the
