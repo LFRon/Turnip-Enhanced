@@ -234,6 +234,8 @@ main(void)
    VOID_REF dst_ptr = OFFSET(args.bvh, dst_offset);
 
    vk_aabb bounds;
+   bounds.min = vec3(INFINITY);
+   bounds.max = vec3(-INFINITY);
    bool is_active;
    if (args.geom_data.geometry_type == VK_GEOMETRY_TYPE_TRIANGLES_KHR) {
       is_active = build_triangle(bounds, dst_ptr, args.geom_data, global_id);
@@ -257,15 +259,35 @@ main(void)
    DEREF(INDEX(uint32_t, args.ids, primitive_id)) = id;
 
    uvec4 ballot = subgroupBallot(is_active);
-   if (subgroupElect())
-      atomicAdd(DEREF(args.header).active_leaf_count, subgroupBallotBitCount(ballot));
+   uint32_t active_count = subgroupBallotBitCount(ballot);
 
-   if (is_active) {
-      atomicMin(DEREF(args.header).min_bounds[0], to_emulated_float(bounds.min.x));
-      atomicMin(DEREF(args.header).min_bounds[1], to_emulated_float(bounds.min.y));
-      atomicMin(DEREF(args.header).min_bounds[2], to_emulated_float(bounds.min.z));
-      atomicMax(DEREF(args.header).max_bounds[0], to_emulated_float(bounds.max.x));
-      atomicMax(DEREF(args.header).max_bounds[1], to_emulated_float(bounds.max.y));
-      atomicMax(DEREF(args.header).max_bounds[2], to_emulated_float(bounds.max.z));
+   /* Reduce the bounds within each subgroup before updating the shared
+    * header.  Updating six header words with one atomic per primitive is
+    * heavily contended for large meshes; subgroup reductions reduce the
+    * number of global atomics by the subgroup size while preserving the
+    * exact min/max semantics (including inactive lanes via neutral values).
+    */
+   int32_t min_x = is_active ? to_emulated_float(bounds.min.x) : 0x7fffffff;
+   int32_t min_y = is_active ? to_emulated_float(bounds.min.y) : 0x7fffffff;
+   int32_t min_z = is_active ? to_emulated_float(bounds.min.z) : 0x7fffffff;
+   int32_t max_x = is_active ? to_emulated_float(bounds.max.x) : int32_t(0x80000000);
+   int32_t max_y = is_active ? to_emulated_float(bounds.max.y) : int32_t(0x80000000);
+   int32_t max_z = is_active ? to_emulated_float(bounds.max.z) : int32_t(0x80000000);
+
+   min_x = subgroupMin(min_x);
+   min_y = subgroupMin(min_y);
+   min_z = subgroupMin(min_z);
+   max_x = subgroupMax(max_x);
+   max_y = subgroupMax(max_y);
+   max_z = subgroupMax(max_z);
+
+   if (subgroupElect() && active_count > 0) {
+      atomicAdd(DEREF(args.header).active_leaf_count, active_count);
+      atomicMin(DEREF(args.header).min_bounds[0], min_x);
+      atomicMin(DEREF(args.header).min_bounds[1], min_y);
+      atomicMin(DEREF(args.header).min_bounds[2], min_z);
+      atomicMax(DEREF(args.header).max_bounds[0], max_x);
+      atomicMax(DEREF(args.header).max_bounds[1], max_y);
+      atomicMax(DEREF(args.header).max_bounds[2], max_z);
    }
 }
