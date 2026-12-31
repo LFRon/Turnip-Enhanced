@@ -381,34 +381,19 @@ main()
             }
          }
 
-         if (collapsed_child_index != -1) {
-            REF(vk_ir_box_node) child_node =
-               REF(vk_ir_box_node)OFFSET(args.intermediate_bvh,
-                                        ir_id_to_offset(children[collapsed_child_index]));
-            uint32_t grandchildren[2] = DEREF(child_node).children;
-            uint32_t valid_grandchild_count = 0;
-
-            if (grandchildren[1] != VK_BVH_INVALID_NODE)
-               ++valid_grandchild_count;
-
-            if (grandchildren[0] != VK_BVH_INVALID_NODE)
-               ++valid_grandchild_count;
-            else
-               grandchildren[0] = grandchildren[1];
-
-            if (valid_grandchild_count > 1)
-               children[found_child_count++] = grandchildren[1];
-
-            if (valid_grandchild_count > 0)
-               children[collapsed_child_index] = grandchildren[0];
-            else {
-               found_child_count--;
-               children[collapsed_child_index] = children[found_child_count];
-            }
-
-            DEREF(child_node).bvh_offset = VK_NULL_BVH_OFFSET;
-         } else
+         if (collapsed_child_index == -1)
             break;
+
+         REF(vk_ir_box_node) child_node =
+            REF(vk_ir_box_node)OFFSET(args.intermediate_bvh,
+                                     ir_id_to_offset(children[collapsed_child_index]));
+         /* Only the root can have fewer than two children. Each collapsed
+          * node therefore replaces its slot and appends exactly one child.
+          */
+         uint32_t grandchildren[2] = DEREF(child_node).children;
+         children[collapsed_child_index] = grandchildren[0];
+         children[found_child_count++] = grandchildren[1];
+         DEREF(child_node).bvh_offset = VK_NULL_BVH_OFFSET;
       }
 
       /* If there is only one child, collapse the current node by setting the
