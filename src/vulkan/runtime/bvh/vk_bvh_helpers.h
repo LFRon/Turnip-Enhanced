@@ -376,7 +376,7 @@ uint32_t
 vk_prefix_scan(uvec4 ballot, REF(vk_prefix_scan_partition) partitions, uint32_t index)
 {
    if (gl_LocalInvocationIndex == 0) {
-      exclusive_prefix_sum = 0;
+      uint32_t prefix = 0;
       if (index >= VK_WORKGROUP_SIZE) {
          REF(vk_prefix_scan_partition) current_partition =
             REF(vk_prefix_scan_partition)(INDEX(vk_prefix_scan_partition, partitions, index / VK_WORKGROUP_SIZE));
@@ -385,26 +385,35 @@ vk_prefix_scan(uvec4 ballot, REF(vk_prefix_scan_partition) partitions, uint32_t 
 
          while (true) {
             /* See if this previous workgroup already set their inclusive sum */
-            if (atomicLoad(DEREF(previous_partition).inclusive_sum, gl_ScopeDevice,
-                           gl_StorageSemanticsBuffer,
-                           gl_SemanticsAcquire | gl_SemanticsMakeVisible) != 0xFFFFFFFF) {
-               atomicAdd(exclusive_prefix_sum, DEREF(previous_partition).inclusive_sum);
+            uint32_t inclusive = atomicLoad(DEREF(previous_partition).inclusive_sum,
+                                            gl_ScopeDevice, gl_StorageSemanticsBuffer,
+                                            gl_SemanticsAcquire | gl_SemanticsMakeVisible);
+            if (inclusive != 0xFFFFFFFF) {
+               prefix += inclusive;
                break;
-            } else {
-               atomicAdd(exclusive_prefix_sum, DEREF(previous_partition).aggregate);
-               previous_partition -= 1;
             }
+            prefix += DEREF(previous_partition).aggregate;
+            previous_partition -= 1;
          }
          /* Set the inclusive sum for the next workgroups */
          atomicStore(DEREF(current_partition).inclusive_sum,
-                     DEREF(current_partition).aggregate + exclusive_prefix_sum, gl_ScopeDevice,
+                     DEREF(current_partition).aggregate + prefix, gl_ScopeDevice,
                      gl_StorageSemanticsBuffer, gl_SemanticsRelease | gl_SemanticsMakeAvailable);
       }
+      exclusive_prefix_sum = prefix;
    }
 
    if (subgroupElect())
       aggregate_sums[gl_SubgroupID] = subgroupBallotBitCount(ballot);
    barrier();
+
+   if (VK_SUBGROUPS_PER_WORKGROUPS <= 2) {
+      /* The preceding subgroup is the only local contribution, so no
+       * shared-memory scan or second barrier is needed.
+       */
+      uint32_t local_prefix = gl_SubgroupID == 0 ? 0 : aggregate_sums[0];
+      return exclusive_prefix_sum + local_prefix + subgroupBallotExclusiveBitCount(ballot);
+   }
 
    if (VK_SUBGROUPS_PER_WORKGROUPS <= SUBGROUP_SIZE) {
       if (gl_LocalInvocationID.x < VK_SUBGROUPS_PER_WORKGROUPS) {
