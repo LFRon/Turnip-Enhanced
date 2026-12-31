@@ -23,13 +23,14 @@
 
 #version 460
 
-layout(local_size_x = 1024, local_size_y = 1, local_size_z = 1) in;
-
 #include "vk_bvh_defines.h"
+layout(local_size_x = PLOC_WORKGROUP_SIZE, local_size_x_id = PLOC_WORKGROUP_SIZE_ID,
+       local_size_y = 1, local_size_z = 1) in;
+
 #define VK_USED_BUILD_FLAGS VK_PLOC_BUILD_FLAGS
 #define USE_GLOBAL_SYNC
 #define VK_USE_PREFIX_SCAN
-#define VK_WORKGROUP_SIZE PLOC_WORKGROUP_SIZE
+#define VK_WORKGROUP_SIZE gl_WorkGroupSize.x
 #include "vk_bvh_helpers.h"
 
 layout(push_constant) uniform CONSTS
@@ -80,7 +81,7 @@ decode_neighbour_offset(uint32_t encoded_offset)
    return offset + (offset >= 0 ? 1 : 0);
 }
 
-#define NUM_PLOC_LDS_ITEMS PLOC_WORKGROUP_SIZE + 4 * PLOC_NEIGHBOURHOOD
+#define NUM_PLOC_LDS_ITEMS (VK_WORKGROUP_SIZE + 4 * PLOC_NEIGHBOURHOOD)
 
 shared vk_aabb shared_bounds[NUM_PLOC_LDS_ITEMS];
 shared uint32_t nearest_neighbour_indices[NUM_PLOC_LDS_ITEMS];

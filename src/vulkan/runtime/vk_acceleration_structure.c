@@ -214,6 +214,12 @@ vk_common_GetAccelerationStructureDeviceAddressKHR(
    return vk_acceleration_structure_get_va(accel_struct);
 }
 
+static uint32_t
+ploc_workgroup_size(const struct vk_acceleration_structure_build_args *args)
+{
+   return args->ploc_workgroup_size ? args->ploc_workgroup_size : PLOC_WORKGROUP_SIZE;
+}
+
 static void
 vk_acceleration_structure_build_state_init(struct vk_acceleration_structure_build_state *state,
                                            struct vk_device *device, uint32_t leaf_count,
@@ -272,7 +278,8 @@ vk_acceleration_structure_build_state_init(struct vk_acceleration_structure_buil
    uint32_t late_pair_compression_scratch_space = 0;
 
    if (state->config.internal_type == VK_INTERNAL_BUILD_TYPE_PLOC)
-      ploc_scratch_space = DIV_ROUND_UP(leaf_count, PLOC_WORKGROUP_SIZE) * sizeof(struct vk_prefix_scan_partition);
+      ploc_scratch_space = DIV_ROUND_UP(leaf_count, ploc_workgroup_size(args)) *
+                           sizeof(struct vk_prefix_scan_partition);
    else if (state->config.internal_type == VK_INTERNAL_BUILD_TYPE_HPLOC)
       hploc_scratch_space = sizeof(uint32_t) * state->internal_node_count;
    else
@@ -397,7 +404,7 @@ vk_get_bvh_build_pipeline_spv(struct vk_device *device, struct vk_meta_device *m
       .pCode = spv,
    };
 
-   VkSpecializationMapEntry spec_map[6] = {
+   VkSpecializationMapEntry spec_map[] = {
       {
          .constantID = SUBGROUP_SIZE_ID,
          .offset = 0,
@@ -429,16 +436,22 @@ vk_get_bvh_build_pipeline_spv(struct vk_device *device, struct vk_meta_device *m
          .offset = sizeof(args->subgroup_size) + sizeof(args->bvh_bounds_offset) +
                    sizeof(flags) + sizeof(args->root_flags_offset) + sizeof(args->morton_sort_workgroup_size),
          .size = sizeof(args->morton_sort_kvs_per_thread),
-      }
+      },
+      {
+         .constantID = PLOC_WORKGROUP_SIZE_ID,
+         .offset = 6 * sizeof(uint32_t),
+         .size = sizeof(args->ploc_workgroup_size),
+      },
    };
 
-   uint32_t spec_constants[6] = {
+   uint32_t spec_constants[] = {
       args->subgroup_size,
       args->bvh_bounds_offset,
       flags,
       args->root_flags_offset,
       args->morton_sort_workgroup_size,
       args->morton_sort_kvs_per_thread,
+      ploc_workgroup_size(args),
    };
 
    VkSpecializationInfo spec_info = {
@@ -1122,7 +1135,8 @@ ploc_build_internal(VkCommandBuffer commandBuffer, struct vk_device *device,
 
       disp->CmdPushConstants(commandBuffer, layout,
                              VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(consts), &consts);
-      disp->CmdDispatch(commandBuffer, MAX2(DIV_ROUND_UP(states[i].leaf_node_count, PLOC_WORKGROUP_SIZE), 1), 1, 1);
+      uint32_t group_count = DIV_ROUND_UP(states[i].leaf_node_count, ploc_workgroup_size(args));
+      disp->CmdDispatch(commandBuffer, MAX2(group_count, 1), 1, 1);
    }
 
    if (args->emit_markers) {

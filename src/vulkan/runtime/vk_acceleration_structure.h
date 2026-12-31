@@ -149,6 +149,8 @@ struct vk_acceleration_structure_build_args {
    uint32_t root_flags_offset;
    uint32_t morton_sort_workgroup_size;
    uint32_t morton_sort_kvs_per_thread;
+   /* Per-device PLOC workgroup size; zero uses the shared default. */
+   uint32_t ploc_workgroup_size;
    bool propagate_cull_flags;
    bool emit_markers;
    bool has_update;

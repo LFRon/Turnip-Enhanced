@@ -161,6 +161,17 @@ get_bvh_size(VkDevice device,
    return layout.size;
 }
 
+static uint32_t
+tu_ploc_workgroup_size(const struct tu_physical_device *physical_device)
+{
+   /* Smaller groups let A740 distribute the first clustering rounds across
+    * more shader cores and use less shared memory per workgroup. Use the
+    * chip ID without fuse bits since KGSL's derived GPU ID is not 740.
+    */
+   const struct fd_dev_id *id = &physical_device->dev_id;
+   return (uint32_t)id->chip_id == 0x43050a01 || id->gpu_id == 740 ? 256 : 0;
+}
+
 static void
 tu_get_build_config(VkDevice device,
                     struct vk_acceleration_structure_build_state *state)
@@ -402,6 +413,7 @@ tu_CmdBuildAccelerationStructuresKHR(VkCommandBuffer commandBuffer, uint32_t inf
       .bvh_bounds_offset = offsetof(tu_accel_struct_header, aabb),
       .morton_sort_workgroup_size = 512,
       .morton_sort_kvs_per_thread = 2,
+      .ploc_workgroup_size = tu_ploc_workgroup_size(device->physical_device),
       .emit_markers = false,
    };
 
@@ -555,6 +567,7 @@ tu_GetAccelerationStructureBuildSizesKHR(VkDevice _device, VkAccelerationStructu
                        (device->physical_device->expose_double_threadsize ? 2 : 1),
       .morton_sort_workgroup_size = 512,
       .morton_sort_kvs_per_thread = 2,
+      .ploc_workgroup_size = tu_ploc_workgroup_size(device->physical_device),
    };
 
    vk_get_as_build_sizes(_device, buildType, pBuildInfo, pMaxPrimitiveCounts,
