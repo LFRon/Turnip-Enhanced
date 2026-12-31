@@ -441,7 +441,8 @@ TYPE(vk_prefix_scan_partition, 4);
 #define VK_BUILD_FLAG_64BIT_KEYS (1 << 2)
 #define VK_BUILD_FLAG_HAS_QUADS (1 << 3)
 #define VK_BUILD_FLAG_STORE_BOX_AREA (1 << 4)
-#define VK_BUILD_FLAG_COUNT 5
+#define VK_BUILD_FLAG_LBVH_SUBGROUP_ALLOC (1 << 5)
+#define VK_BUILD_FLAG_COUNT 6
 
 #define VK_LEAF_BUILD_FLAGS (VK_BUILD_FLAG_ALWAYS_ACTIVE | VK_BUILD_FLAG_PROPAGATE_CULL_FLAGS | \
                              VK_BUILD_FLAG_HAS_QUADS)
@@ -488,7 +489,9 @@ struct lbvh_main_args {
    uint32_t internal_node_base;
 };
 
-#define VK_LBVH_GENERATE_IR_BUILD_FLAGS (VK_BUILD_FLAG_PROPAGATE_CULL_FLAGS | VK_BUILD_FLAG_STORE_BOX_AREA)
+#define VK_LBVH_GENERATE_IR_BUILD_FLAGS (VK_BUILD_FLAG_PROPAGATE_CULL_FLAGS | VK_BUILD_FLAG_STORE_BOX_AREA | \
+                                         VK_BUILD_FLAG_LBVH_SUBGROUP_ALLOC)
+#define LBVH_SUBGROUP_ALLOC_MIN_LEAVES 5120
 
 struct lbvh_generate_ir_args {
    VOID_REF bvh;

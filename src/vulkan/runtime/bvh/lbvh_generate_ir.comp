@@ -41,10 +41,13 @@ main(void)
 {
    uint32_t global_id = gl_GlobalInvocationID.x;
 
-   uint32_t internal_node_count = max(DEREF(args.header).active_leaf_count, 2) - 1;
+   uint32_t active_leaf_count = DEREF(args.header).active_leaf_count;
+   uint32_t internal_node_count = max(active_leaf_count, 2) - 1;
    if (global_id >= internal_node_count)
       return;
 
+   bool use_subgroup_alloc = (BUILD_FLAGS & VK_BUILD_FLAG_LBVH_SUBGROUP_ALLOC) != 0 &&
+                             active_leaf_count >= LBVH_SUBGROUP_ALLOC_MIN_LEAVES;
    uint32_t idx = global_id;
 
    uint32_t previous_id = VK_BVH_INVALID_NODE;
@@ -66,10 +69,20 @@ main(void)
       if (count != 2)
          break;
 
-      /* We allocate nodes on demand with the atomic here to ensure children come before their
-       * parents, which is a requirement of the encoder.
+      /* Allocate on demand so that children come before parents, as the
+       * encoder requires. A parent can only become ready after its children
+       * have reserved their indices and published them.
        */
-      uint32_t dst_idx = atomicAdd(DEREF(args.header).ir_internal_node_count, 1);
+      uint32_t dst_idx;
+      if (use_subgroup_alloc) {
+         uvec4 ready = subgroupBallot(true);
+         uint32_t first = 0;
+         if (subgroupElect())
+            first = atomicAdd(DEREF(args.header).ir_internal_node_count, subgroupBallotBitCount(ready));
+         dst_idx = subgroupBroadcastFirst(first) + subgroupBallotExclusiveBitCount(ready);
+      } else {
+         dst_idx = atomicAdd(DEREF(args.header).ir_internal_node_count, 1);
+      }
 
       uint32_t current_offset = args.internal_node_base + dst_idx * SIZEOF(vk_ir_box_node);
       uint32_t current_id = pack_ir_node_id(current_offset, vk_ir_node_internal);

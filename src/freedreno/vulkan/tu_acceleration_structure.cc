@@ -161,21 +161,29 @@ get_bvh_size(VkDevice device,
    return layout.size;
 }
 
+static bool
+tu_bvh_is_a740(const struct tu_physical_device *physical_device)
+{
+   /* KGSL's derived GPU ID is not necessarily 740; ignore the fuse bits. */
+   const struct fd_dev_id *id = &physical_device->dev_id;
+   return (uint32_t)id->chip_id == 0x43050a01 || id->gpu_id == 740;
+}
+
 static uint32_t
 tu_ploc_workgroup_size(const struct tu_physical_device *physical_device)
 {
-   /* Smaller groups let A740 distribute the first clustering rounds across
-    * more shader cores and use less shared memory per workgroup. Use the
-    * chip ID without fuse bits since KGSL's derived GPU ID is not 740.
+   /* Smaller groups distribute the first clustering rounds across more
+    * shader cores and use less shared memory per workgroup on A740.
     */
-   const struct fd_dev_id *id = &physical_device->dev_id;
-   return (uint32_t)id->chip_id == 0x43050a01 || id->gpu_id == 740 ? 256 : 0;
+   return tu_bvh_is_a740(physical_device) ? 256 : 0;
 }
 
 static void
-tu_get_build_config(VkDevice device,
+tu_get_build_config(VkDevice _device,
                     struct vk_acceleration_structure_build_state *state)
 {
+   VK_FROM_HANDLE(tu_device, device, _device);
+
    /* The encoder revisits the same candidates while widening a binary box.
     * Compute their area when the builder already has the bounds live.
     */
@@ -192,8 +200,13 @@ tu_get_build_config(VkDevice device,
        !(state->build_info->flags &
          VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR)) {
       state->config.internal_type = VK_INTERNAL_BUILD_TYPE_HPLOC;
-      state->config.u64_keys = true;
+       state->config.u64_keys = true;
    }
+
+   if (state->config.internal_type == VK_INTERNAL_BUILD_TYPE_LBVH &&
+       state->leaf_node_count >= LBVH_SUBGROUP_ALLOC_MIN_LEAVES &&
+       tu_bvh_is_a740(device->physical_device))
+      state->config.build_flags |= VK_BUILD_FLAG_LBVH_SUBGROUP_ALLOC;
 }
 
 static void
