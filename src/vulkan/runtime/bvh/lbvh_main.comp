@@ -128,43 +128,65 @@ main()
    int32_t right_lcp = longest_common_prefix(id, key_lo, key_hi, id + 1, active_leaf_count);
    int32_t dir = right_lcp > left_lcp ? 1 : -1;
    int32_t lcp_min = min(left_lcp, right_lcp);
+   int32_t lcp_node = max(left_lcp, right_lcp);
 
    /* Determine the bounds for the binary search for the length of the range that
     * this subtree is going to own. The selected immediate neighbour is
-    * already known to belong to the range.
+    * already known to belong to the range. Remember the prefix of the last
+    * accepted probe because it gives us the bit to split on.
     */
    int32_t lmax = 2;
-   while (longest_common_prefix(id, key_lo, key_hi, id + dir * lmax, active_leaf_count) > lcp_min) {
-      lmax *= 2;
+   for (;; lmax *= 2) {
+      int32_t lcp = longest_common_prefix(id, key_lo, key_hi, id + dir * lmax, active_leaf_count);
+      if (lcp <= lcp_min)
+         break;
+      lcp_node = lcp;
    }
 
    int32_t length = lmax / 2;
    for (int32_t t = lmax / 4; t >= 1; t /= 2) {
-      if (longest_common_prefix(id, key_lo, key_hi, id + (length + t) * dir, active_leaf_count) > lcp_min)
+      int32_t lcp = longest_common_prefix(id, key_lo, key_hi, id + (length + t) * dir, active_leaf_count);
+      if (lcp > lcp_min) {
          length += t;
+         lcp_node = lcp;
+      }
    }
    int32_t other_end = id + length * dir;
 
-   /* The number of bits in the prefix that is the same for all elements in the
-    * range.
+   int32_t first = min(id, other_end);
+   int32_t last = max(id, other_end);
+   int32_t left = first;
+   int32_t right = last;
+
+   /* All keys inside the range share lcp_node leading bits. The first bit
+    * that differs is clear on the left and set on the right, so probes do
+    * not need to compute another longest common prefix.
     */
-   int32_t lcp_node = longest_common_prefix(id, key_lo, key_hi, other_end, active_leaf_count);
-   int32_t child_range = 0;
-   for (int32_t diff = 2; diff < 2 * length; diff *= 2) {
-      int32_t t = DIV_ROUND_UP(length, diff);
-      if (longest_common_prefix(id, key_lo, key_hi, id + (child_range + t) * dir, active_leaf_count) > lcp_node)
-         child_range += t;
+   uint32_t split_bit = 0x80000000u >> (lcp_node & 31);
+   if (lcp_node >= (VK_TEST_BUILD_FLAG_64BIT_KEYS ? 64 : 32)) {
+      /* Equal keys are ordered by their consecutive leaf indices. */
+      right = int32_t(uint32_t(last) & ~(split_bit - 1u));
+      left = right - 1;
+   } else {
+      while (right - left > 1) {
+         int32_t mid = left + (right - left) / 2;
+         uint32_t key;
+         if (VK_TEST_BUILD_FLAG_64BIT_KEYS) {
+            key64_id_pair pair = DEREF(INDEX(key64_id_pair, args.src_ids, mid));
+            key = lcp_node < 32 ? pair.key_hi : pair.key_lo;
+         } else {
+            key = DEREF(INDEX(key32_id_pair, args.src_ids, mid)).key;
+         }
+         if ((key & split_bit) != 0)
+            right = mid;
+         else
+            left = mid;
+      }
    }
 
-   int32_t child_split = id + child_range * dir;
-
-   /* If dir = -1, right = child_split */
-   int32_t left = child_split + min(dir, 0);
-   int32_t right = left + 1;
-
    /* if the number of leaves covered by a child is 1, we can use the leaf directly */
-   bool left_leaf = min(id, other_end) == left;
-   bool right_leaf = max(id, other_end) == right;
+   bool left_leaf = first == left;
+   bool right_leaf = last == right;
 
    if (!left_leaf)
       DEREF(INDEX(lbvh_node_info, args.node_info, left)).parent = id;
