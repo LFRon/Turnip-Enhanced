@@ -1,0 +1,27 @@
+/*
+ * Copyright © 2026 Mesa contributors
+ * SPDX-License-Identifier: MIT
+ */
+
+#version 460
+
+#include "tu_bvh_defines.h"
+#define VK_USED_BUILD_FLAGS VK_LEAF_BUILD_FLAGS
+#include "vk_bvh_helpers.h"
+
+void
+record_instance_flags(REF(vk_ir_header) header, vk_bvh_geometry_data geometry)
+{
+   if (geometry.geometry_type == VK_GEOMETRY_TYPE_INSTANCES_KHR)
+      return;
+
+   /* A leaf dispatch covers one geometry, so all active lanes clear the
+    * same bit. The shared leaf builder calls this once per active subgroup.
+    */
+   uint32_t clear = (geometry.geometry_id & VK_GEOMETRY_OPAQUE) != 0 ?
+                    TU_INSTANCE_ALL_NONOPAQUE : TU_INSTANCE_ALL_OPAQUE;
+   atomicAnd(DEREF(header).driver_internal[TU_IR_INSTANCE_FLAGS], ~clear);
+}
+
+#define VK_FINALIZE_LEAF_SUBGROUP record_instance_flags
+#include "leaf.h"

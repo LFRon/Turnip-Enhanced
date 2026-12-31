@@ -88,6 +88,9 @@ struct tu_accel_struct_header {
 #define TU_INSTANCE_ALL_NONOPAQUE (1u << 3)
 #define TU_INSTANCE_ALL_AABB      (1u << 6)
 
+/* Index in vk_ir_header::driver_internal. */
+#define TU_IR_INSTANCE_FLAGS 0
+
 struct tu_leaf_node {
    uint32_t id;
    float coords[3][3];

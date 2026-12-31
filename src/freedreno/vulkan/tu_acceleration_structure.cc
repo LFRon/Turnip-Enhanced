@@ -52,6 +52,10 @@ static const uint32_t tu_morton64_spv[] = {
 #include "bvh/tu_morton_sort_64.spv.h"
 };
 
+static const uint32_t tu_leaf_spv[] = {
+#include "bvh/tu_leaf.spv.h"
+};
+
 static_assert(sizeof(struct tu_instance_descriptor) == AS_RECORD_SIZE);
 static_assert(sizeof(struct tu_accel_struct_header) == AS_RECORD_SIZE);
 static_assert(sizeof(struct tu_internal_node) == AS_NODE_SIZE);
@@ -185,6 +189,8 @@ tu_init_scratch(VkCommandBuffer commandBuffer,
       const struct vk_acceleration_structure_build_state *state = &states[i];
 
       struct vk_ir_header header = VK_IR_HEADER_INIT;
+      header.driver_internal[TU_IR_INSTANCE_FLAGS] =
+         TU_INSTANCE_ALL_NONOPAQUE | TU_INSTANCE_ALL_OPAQUE;
       tu_write_buffer_cp(commandBuffer, state->build_info->scratchData.deviceAddress + state->scratch.header_offset,
                          &header, sizeof(header));
    }
@@ -341,6 +347,8 @@ const struct vk_acceleration_structure_build_ops tu_as_build_ops = {
    .get_as_size = get_bvh_size,
    .init_scratch = tu_init_scratch,
    .encode = tu_encode,
+   .leaf_spirv_override = tu_leaf_spv,
+   .leaf_spirv_override_size = sizeof(tu_leaf_spv),
    .morton32_spirv_override = tu_morton32_spv,
    .morton32_spirv_override_size = sizeof(tu_morton32_spv),
    .morton64_spirv_override = tu_morton64_spv,

@@ -289,5 +289,8 @@ main(void)
       atomicMax(DEREF(args.header).max_bounds[0], max_x);
       atomicMax(DEREF(args.header).max_bounds[1], max_y);
       atomicMax(DEREF(args.header).max_bounds[2], max_z);
+#ifdef VK_FINALIZE_LEAF_SUBGROUP
+      VK_FINALIZE_LEAF_SUBGROUP(args.header, args.geom_data);
+#endif
    }
 }

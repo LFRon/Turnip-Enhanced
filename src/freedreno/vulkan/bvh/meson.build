@@ -45,6 +45,11 @@ bvh_shaders = [
     'tu_morton_sort_64',
     ['MORTON_SORT_KEY64=1'],
   ],
+  [
+    'leaf.comp',
+    'tu_leaf',
+    [],
+  ],
 ]
 
 tu_bvh_include_dir = dir_source_root + '/src/freedreno/vulkan/bvh'

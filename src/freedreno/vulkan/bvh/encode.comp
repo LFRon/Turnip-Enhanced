@@ -88,7 +88,7 @@ void encode_finalize(tu_encoder encoder)
 }
 
 void
-encode_leaf_node(uint32_t type, uint64_t src_node, uint64_t dst_node, uint64_t dst_instances, REF(tu_accel_struct_header) dst_header)
+encode_leaf_node(uint32_t type, uint64_t src_node, uint64_t dst_node, uint64_t dst_instances)
 {
    float coords[3][3];
    uint32_t id;
@@ -101,12 +101,8 @@ encode_leaf_node(uint32_t type, uint64_t src_node, uint64_t dst_node, uint64_t d
 
       coords = src.coords;
       uint32_t geometry_id_and_flags = src.geometry_id_and_flags;
-      if ((geometry_id_and_flags & VK_GEOMETRY_OPAQUE) != 0) {
-         atomicAnd(DEREF(dst_header).instance_flags, ~TU_INSTANCE_ALL_NONOPAQUE);
-      } else {
+      if ((geometry_id_and_flags & VK_GEOMETRY_OPAQUE) == 0)
          type_flags |= TU_NODE_TYPE_NONOPAQUE;
-         atomicAnd(DEREF(dst_header).instance_flags, ~TU_INSTANCE_ALL_OPAQUE);
-      }
       geometry_id = geometry_id_and_flags & 0xffffff;
       id = src.triangle_id;
       break;
@@ -123,12 +119,8 @@ encode_leaf_node(uint32_t type, uint64_t src_node, uint64_t dst_node, uint64_t d
 
       type_flags |= TU_NODE_TYPE_AABB;
 
-      if ((src.geometry_id_and_flags & VK_GEOMETRY_OPAQUE) != 0) {
-         atomicAnd(DEREF(dst_header).instance_flags, ~TU_INSTANCE_ALL_NONOPAQUE);
-      } else {
+      if ((src.geometry_id_and_flags & VK_GEOMETRY_OPAQUE) == 0)
          type_flags |= TU_NODE_TYPE_NONOPAQUE;
-         atomicAnd(DEREF(dst_header).instance_flags, ~TU_INSTANCE_ALL_OPAQUE);
-      }
       geometry_id = src.geometry_id_and_flags & 0xffffff;
       id = src.primitive_id;
       break;
@@ -346,8 +338,7 @@ main()
    if (is_root_node) {
       DEREF(header).instance_flags =
          (args.geometry_type == VK_GEOMETRY_TYPE_AABBS_KHR ? TU_INSTANCE_ALL_AABB : 0) |
-         /* These will be removed when processing leaf nodes */
-         TU_INSTANCE_ALL_NONOPAQUE | TU_INSTANCE_ALL_OPAQUE;
+         DEREF(args.header).driver_internal[TU_IR_INSTANCE_FLAGS];
       DEREF(args.header).dst_node_offset = 1;
    }
 
@@ -445,8 +436,7 @@ main()
             DEREF(child_node).bvh_offset = dst_offset;
          } else {
             encode_leaf_node(type, args.intermediate_bvh + offset,
-                             args.output_bvh + SIZEOF(tu_internal_node) * dst_offset, dst_instances,
-                             header);
+                             args.output_bvh + SIZEOF(tu_internal_node) * dst_offset, dst_instances);
          }
 
          vk_aabb child_aabb =
