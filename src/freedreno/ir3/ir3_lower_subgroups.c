@@ -6,6 +6,7 @@
 #include "ir3.h"
 #include "ir3_nir.h"
 #include "util/ralloc.h"
+#include "util/u_math.h"
 
 /* Lower several macro-instructions needed for shader subgroup support that
  * must be turned into if statements. We do this after RA and post-RA
@@ -855,9 +856,15 @@ peel_const_lane_op(nir_scalar *lane, nir_op op, uint32_t *constant)
    }
 }
 
+struct shuffle_lowering_options {
+   struct ir3_shader *shader;
+   unsigned max_subgroup_size;
+   unsigned active_lane_span;
+};
+
 static nir_def *
 lower_const_mask_shuffle(nir_builder *b, nir_def *val, nir_def *index,
-                         unsigned max_subgroup_size)
+                         const struct shuffle_lowering_options *options)
 {
    if (index->bit_size != 32)
       return NULL;
@@ -877,9 +884,16 @@ lower_const_mask_shuffle(nir_builder *b, nir_def *val, nir_def *index,
     * Shuffle the original value each time: an intermediate value might be
     * in an inactive lane even when the final source is active.
     */
-   uint32_t cleared = (max_subgroup_size - 1) & ~keep_mask;
-   if (util_bitcount(cleared) > 2 || xor_mask >= max_subgroup_size)
+   uint32_t cleared = (options->active_lane_span - 1) & ~keep_mask;
+   if (util_bitcount(cleared) > 2 || xor_mask >= options->max_subgroup_size)
       return NULL;
+
+   /* A small workgroup has no invocation in the upper lanes if it is
+    * dispatched in linear order. Preserve that order even if this lowering
+    * leaves no subgroup invocation load for lower_subgroup_id to see.
+    */
+   if (cleared != ((options->max_subgroup_size - 1) & ~keep_mask))
+      options->shader->cs.force_linear_dispatch = true;
 
    nir_def *result = xor_mask ?
       nir_shuffle_xor_uniform_ir3(b, val, nir_imm_int(b, xor_mask)) : val;
@@ -905,8 +919,7 @@ lower_shuffle(nir_builder *b, nir_instr *instr, void *data)
    nir_def *index = intrin->src[1].ssa;
 
    if (intrin->intrinsic == nir_intrinsic_shuffle) {
-      unsigned max_subgroup_size = *(const unsigned *)data;
-      nir_def *masked = lower_const_mask_shuffle(b, val, index, max_subgroup_size);
+      nir_def *masked = lower_const_mask_shuffle(b, val, index, data);
       if (masked)
          return masked;
 
@@ -937,7 +950,23 @@ ir3_nir_lower_shuffle(nir_shader *nir, struct ir3_shader *shader,
       return false;
    }
 
+   struct shuffle_lowering_options options = {
+      .shader = shader,
+      .max_subgroup_size = max_subgroup_size,
+      .active_lane_span = max_subgroup_size,
+   };
+   const shader_info *info = &nir->info;
+   if (mesa_shader_stage_is_compute(info->stage) &&
+       !info->workgroup_size_variable &&
+       info->derivative_group != DERIVATIVE_GROUP_QUADS) {
+      unsigned workgroup_size = info->workgroup_size[0] *
+                                info->workgroup_size[1] *
+                                info->workgroup_size[2];
+      if (workgroup_size && workgroup_size < max_subgroup_size)
+         options.active_lane_span = util_next_power_of_two(workgroup_size);
+   }
+
    nir_divergence_analysis(nir);
    return nir_shader_lower_instructions(nir, filter_shuffle, lower_shuffle,
-                                        &max_subgroup_size);
+                                         &options);
 }
