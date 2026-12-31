@@ -838,6 +838,65 @@ make_shuffle_uniform(nir_builder *b, nir_def *val, nir_def *index,
    return nir_load_var(b, result);
 }
 
+static void
+peel_const_lane_op(nir_scalar *lane, nir_op op, uint32_t *constant)
+{
+   if (!nir_scalar_is_alu(*lane) || nir_scalar_alu_op(*lane) != op)
+      return;
+
+   nir_scalar a = nir_scalar_chase_alu_src(*lane, 0);
+   nir_scalar b = nir_scalar_chase_alu_src(*lane, 1);
+   if (nir_scalar_is_const(a)) {
+      *lane = b;
+      *constant = nir_scalar_as_uint(a);
+   } else if (nir_scalar_is_const(b)) {
+      *lane = a;
+      *constant = nir_scalar_as_uint(b);
+   }
+}
+
+static nir_def *
+lower_const_mask_shuffle(nir_builder *b, nir_def *val, nir_def *index,
+                         unsigned max_subgroup_size)
+{
+   if (index->bit_size != 32)
+      return NULL;
+
+   nir_scalar lane = nir_get_scalar(index, 0);
+   uint32_t xor_mask = 0;
+   uint32_t keep_mask = UINT32_MAX;
+   peel_const_lane_op(&lane, nir_op_ixor, &xor_mask);
+   peel_const_lane_op(&lane, nir_op_iand, &keep_mask);
+   if (!nir_scalar_is_intrinsic(lane) ||
+       nir_scalar_intrinsic_op(lane) != nir_intrinsic_load_subgroup_invocation)
+      return NULL;
+
+   /* For an absolute index (lane & keep_mask) ^ xor_mask, the equivalent
+    * XOR shuffle mask is (lane & ~keep_mask) ^ xor_mask. If few lane bits
+    * were cleared, enumerate the uniform masks instead of building a loop.
+    * Shuffle the original value each time: an intermediate value might be
+    * in an inactive lane even when the final source is active.
+    */
+   uint32_t cleared = (max_subgroup_size - 1) & ~keep_mask;
+   if (util_bitcount(cleared) > 2 || xor_mask >= max_subgroup_size)
+      return NULL;
+
+   nir_def *result = xor_mask ?
+      nir_shuffle_xor_uniform_ir3(b, val, nir_imm_int(b, xor_mask)) : val;
+   if (!cleared)
+      return result;
+
+   nir_def *lane_bits = nir_iand_imm(b, lane.def, cleared);
+   for (uint32_t bits = cleared; bits; bits = (bits - 1) & cleared) {
+      uint32_t distance = bits ^ xor_mask;
+      nir_def *shuffled = distance ?
+         nir_shuffle_xor_uniform_ir3(b, val, nir_imm_int(b, distance)) : val;
+      result = nir_bcsel(b, nir_ieq_imm(b, lane_bits, bits), shuffled, result);
+   }
+
+   return result;
+}
+
 static nir_def *
 lower_shuffle(nir_builder *b, nir_instr *instr, void *data)
 {
@@ -846,6 +905,11 @@ lower_shuffle(nir_builder *b, nir_instr *instr, void *data)
    nir_def *index = intrin->src[1].ssa;
 
    if (intrin->intrinsic == nir_intrinsic_shuffle) {
+      unsigned max_subgroup_size = *(const unsigned *)data;
+      nir_def *masked = lower_const_mask_shuffle(b, val, index, max_subgroup_size);
+      if (masked)
+         return masked;
+
       /* The hw only does relative shuffles/rotates so transform shuffle(val, x)
        * into rotate(val, x - gl_SubgroupInvocationID) which is valid since we
        * make sure to only use it with uniform indices.
@@ -866,7 +930,8 @@ lower_shuffle(nir_builder *b, nir_instr *instr, void *data)
  * be uniform.
  */
 bool
-ir3_nir_lower_shuffle(nir_shader *nir, struct ir3_shader *shader)
+ir3_nir_lower_shuffle(nir_shader *nir, struct ir3_shader *shader,
+                      unsigned max_subgroup_size)
 {
    if (!shader->compiler->has_shfl) {
       return false;
@@ -874,5 +939,5 @@ ir3_nir_lower_shuffle(nir_shader *nir, struct ir3_shader *shader)
 
    nir_divergence_analysis(nir);
    return nir_shader_lower_instructions(nir, filter_shuffle, lower_shuffle,
-                                        NULL);
+                                        &max_subgroup_size);
 }
