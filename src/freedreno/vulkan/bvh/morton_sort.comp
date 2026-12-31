@@ -426,21 +426,22 @@ per_wg_merge(uint32_t kv_count, uint32_t wg_id, uint32_t dst_wgs_per_list, KEY_R
    uint32_t src_b_start = src_a_start + src_a_len;
    uint32_t src_b_len = min(src_list_len, kv_count - src_b_start);
 
-   if (gl_LocalInvocationID.x == 0) {
-      shared_first_a_index =
-         find_first_src_elem(src_a_start, src_a_len, src_b_start, src_b_len, first_dst_elem, true, src);
-      shared_first_b_index = first_dst_elem - shared_first_a_index;
-
-      /* We know we're going to merge KEYVALS_PER_WG items, but we don't yet know which list we're going
-       * to take them from. We may take all KEYVALS_PER_WG items from either list A or B, but we only have
-       * space for KEYVALS_PER_WG items in total. Instead of allocating for the worst case, do another binary
-       * search for the items belonging to the workgroup after us. The range from
-       * "first element belonging to this workgroup" to "first element belonging to next workgroup" is precisely
-       * the range containing elements we will merge.
+   if (gl_LocalInvocationID.x < 2) {
+      /* The diagonals at the beginning and end of the output tile can be
+       * located independently. Search for both in parallel.
        */
-      shared_next_a_index =
-         find_first_src_elem(src_a_start, src_a_len, src_b_start, src_b_len, first_dst_elem + items_to_write, true, src);
-      shared_next_b_index = (first_dst_elem + items_to_write) - shared_next_a_index;
+      bool last = gl_LocalInvocationID.x != 0;
+      uint32_t diagonal = first_dst_elem + (last ? items_to_write : 0);
+      uint32_t a = find_first_src_elem(src_a_start, src_a_len, src_b_start, src_b_len,
+                                      diagonal, true, src);
+      uint32_t b = diagonal - a;
+      if (last) {
+         shared_next_a_index = a;
+         shared_next_b_index = b;
+      } else {
+         shared_first_a_index = a;
+         shared_first_b_index = b;
+      }
    }
 
    barrier();
