@@ -130,15 +130,16 @@ main()
    int32_t lcp_min = min(left_lcp, right_lcp);
 
    /* Determine the bounds for the binary search for the length of the range that
-    * this subtree is going to own.
+    * this subtree is going to own. The selected immediate neighbour is
+    * already known to belong to the range.
     */
-   int32_t lmax = 128;
+   int32_t lmax = 2;
    while (longest_common_prefix(id, key_lo, key_hi, id + dir * lmax, active_leaf_count) > lcp_min) {
       lmax *= 2;
    }
 
-   int32_t length = 0;
-   for (int32_t t = lmax / 2; t >= 1; t /= 2) {
+   int32_t length = lmax / 2;
+   for (int32_t t = lmax / 4; t >= 1; t /= 2) {
       if (longest_common_prefix(id, key_lo, key_hi, id + (length + t) * dir, active_leaf_count) > lcp_min)
          length += t;
    }
