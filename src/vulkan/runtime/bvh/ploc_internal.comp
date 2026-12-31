@@ -229,20 +229,21 @@ main(void)
             uint32_t fallback_pair = i == 0 ? (i + 1) : (i - 1);
             uint32_t best_offset = encode_neighbour_offset(INFINITY, i, fallback_pair);
 
-            int32_t j_start = max(int32_t(i) - PLOC_NEIGHBOURHOOD, 0);
-            int32_t j_end = min(int32_t(i) + PLOC_NEIGHBOURHOOD,
-                                int32_t(current_task_count) - 1);
-            for (int32_t j = j_start; j <= j_end; ++j) {
-               if (uint32_t(j) == i)
-                  continue;
-               uint32_t j_index = uint32_t(j);
-               float sah = combined_node_cost(bounds_i, lds_base, j_index);
-               best_offset = min(best_offset, encode_neighbour_offset(sah, i, j_index));
-            }
+             uint32_t left_bound = min(i, PLOC_NEIGHBOURHOOD);
+             uint32_t right_bound =
+                min(current_task_count - 1 - i, PLOC_NEIGHBOURHOOD);
 
-            uint32_t left_bound = min(i, PLOC_NEIGHBOURHOOD);
-            uint32_t right_bound =
-               min(current_task_count - 1 - i, PLOC_NEIGHBOURHOOD);
+             /* Encoded offsets already enumerate the window with the
+              * current node omitted. Walk those directly so each iteration
+              * visits one candidate with the original tie order.
+              */
+             uint32_t first = PLOC_NEIGHBOURHOOD - left_bound;
+             uint32_t end = PLOC_NEIGHBOURHOOD + right_bound;
+             for (uint32_t offset = first; offset < end; ++offset) {
+                uint32_t j = i + decode_neighbour_offset(offset);
+                float sah = combined_node_cost(bounds_i, lds_base, j);
+                best_offset = min(best_offset, (floatBitsToUint(sah) & ~PLOC_OFFSET_MASK) | offset);
+             }
             /*
              * Workaround for a worst-case scenario in PLOC: If the combined area of
              * all nodes (in the neighbourhood) is the same, then the chosen nearest
