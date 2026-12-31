@@ -33,6 +33,8 @@
 
 #include "vk_bvh_defines.h"
 
+#define TU_MORTON_KEYS_PER_THREAD 2
+
 /* The size in bytes of each record in the D3D-style UAV descriptor for
  * acceleration structures. The first record is the acceleration struct header
  * and the rest are the instances.

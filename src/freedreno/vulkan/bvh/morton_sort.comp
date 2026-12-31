@@ -6,12 +6,13 @@
 
 #version 460
 
+#include "tu_bvh_defines.h"
 #define VK_USED_BUILD_FLAGS VK_MORTON_BUILD_FLAGS
 #include "vk_bvh_helpers.h"
 
 layout(local_size_x_id = MORTON_SORT_WORKGROUP_SIZE_ID, local_size_y = 1, local_size_z = 1) in;
 
-#define KEYVALS_PER_WG (MORTON_SORT_WORKGROUP_SIZE * MORTON_SORT_KVS_PER_THREAD)
+#define KEYVALS_PER_WG (MORTON_SORT_WORKGROUP_SIZE * TU_MORTON_KEYS_PER_THREAD)
 
 uint32_t
 morton_component(uint32_t x)
@@ -107,14 +108,6 @@ compare_key64(key64_id_pair a, key64_id_pair b)
    return left_key < right_key;
 }
 
-bool
-compare_key64_gt(key64_id_pair a, key64_id_pair b)
-{
-   uint64_t left_key = packUint2x32(u32vec2(a.key_lo, a.key_hi));
-   uint64_t right_key = packUint2x32(u32vec2(b.key_lo, b.key_hi));
-   return left_key > right_key;
-}
-
 key64_id_pair
 shuffle_key64_xor(key64_id_pair val, uint mask)
 {
@@ -126,12 +119,6 @@ bool
 compare_key32(key32_id_pair a, key32_id_pair b)
 {
    return a.key < b.key;
-}
-
-bool
-compare_key32_gt(key32_id_pair a, key32_id_pair b)
-{
-   return a.key > b.key;
 }
 
 key32_id_pair
@@ -146,7 +133,6 @@ shuffle_key32_xor(key32_id_pair val, uint mask)
 #define GET_KEY              get_key64
 #define KEY_REF              REF(key64_id_pair)
 #define KEY_COMPARE          compare_key64
-#define KEY_COMPARE_GT       compare_key64_gt
 #define KEY_SUBGROUP_SHUFFLE_XOR shuffle_key64_xor
 #else
 #define KEY_T                key32_id_pair
@@ -154,7 +140,6 @@ shuffle_key32_xor(key32_id_pair val, uint mask)
 #define GET_KEY              get_key32
 #define KEY_REF              REF(key32_id_pair)
 #define KEY_COMPARE          compare_key32
-#define KEY_COMPARE_GT       compare_key32_gt
 #define KEY_SUBGROUP_SHUFFLE_XOR shuffle_key32_xor
 #endif
 
@@ -182,21 +167,21 @@ shared per_wg_merge_params
 };
 
 void
-load_keyvals_split(out KEY_T local_kvs[MORTON_SORT_KVS_PER_THREAD], KEY_REF src, uint32_t start1, uint32_t len1,
+load_keyvals_split(out KEY_T local_kvs[TU_MORTON_KEYS_PER_THREAD], KEY_REF src, uint32_t start1, uint32_t len1,
                    uint32_t start2, uint32_t len2)
 {
    uint32_t idx = gl_LocalInvocationID.x;
-   uint32_t first_idx = idx * MORTON_SORT_KVS_PER_THREAD;
-   uint32_t last_idx = idx * MORTON_SORT_KVS_PER_THREAD + (MORTON_SORT_KVS_PER_THREAD - 1);
+   uint32_t first_idx = idx * TU_MORTON_KEYS_PER_THREAD;
+   uint32_t last_idx = first_idx + TU_MORTON_KEYS_PER_THREAD - 1;
    uint32_t total_len = len1 + len2;
    bool straddles_bounds = (first_idx < len1 && last_idx >= len1) || last_idx >= total_len;
    if (!straddles_bounds) {
       uint32_t base = first_idx >= len1 ? start2 + (first_idx - len1) : start1 + first_idx;
-      for (uint32_t i = 0; i < MORTON_SORT_KVS_PER_THREAD; ++i) {
+      for (uint32_t i = 0; i < TU_MORTON_KEYS_PER_THREAD; ++i) {
          local_kvs[i] = DEREF(INDEX(KEY_T, src, base + i));
       }
    } else {
-      for (uint32_t i = 0; i < MORTON_SORT_KVS_PER_THREAD; ++i) {
+      for (uint32_t i = 0; i < TU_MORTON_KEYS_PER_THREAD; ++i) {
          uint32_t iter_idx = first_idx + i;
          if (iter_idx < len1)
             local_kvs[i] = DEREF(INDEX(KEY_T, src, start1 + iter_idx));
@@ -209,18 +194,18 @@ load_keyvals_split(out KEY_T local_kvs[MORTON_SORT_KVS_PER_THREAD], KEY_REF src,
 }
 
 void
-store_keyvals_to_global(KEY_T local_kvs[MORTON_SORT_KVS_PER_THREAD], KEY_REF dst, uint32_t start, uint32_t len)
+store_keyvals_to_global(KEY_T local_kvs[TU_MORTON_KEYS_PER_THREAD], KEY_REF dst, uint32_t start, uint32_t len)
 {
    uint32_t idx = gl_LocalInvocationID.x;
-   bool oob = idx * MORTON_SORT_KVS_PER_THREAD + (MORTON_SORT_KVS_PER_THREAD - 1) >= len;
+   bool oob = idx * TU_MORTON_KEYS_PER_THREAD + (TU_MORTON_KEYS_PER_THREAD - 1) >= len;
    if (!oob) {
-      for (uint32_t i = 0; i < MORTON_SORT_KVS_PER_THREAD; ++i) {
-         uint32_t iter_idx = idx * MORTON_SORT_KVS_PER_THREAD + i;
+      for (uint32_t i = 0; i < TU_MORTON_KEYS_PER_THREAD; ++i) {
+         uint32_t iter_idx = idx * TU_MORTON_KEYS_PER_THREAD + i;
          DEREF(INDEX(KEY_T, dst, start + iter_idx)) = local_kvs[i];
       }
    } else {
-      for (uint32_t i = 0; i < MORTON_SORT_KVS_PER_THREAD; ++i) {
-         uint32_t iter_idx = idx * MORTON_SORT_KVS_PER_THREAD + i;
+      for (uint32_t i = 0; i < TU_MORTON_KEYS_PER_THREAD; ++i) {
+         uint32_t iter_idx = idx * TU_MORTON_KEYS_PER_THREAD + i;
          if (iter_idx < len)
             DEREF(INDEX(KEY_T, dst, start + iter_idx)) = local_kvs[i];
       }
@@ -228,11 +213,11 @@ store_keyvals_to_global(KEY_T local_kvs[MORTON_SORT_KVS_PER_THREAD], KEY_REF dst
 }
 
 void
-store_keyvals_to_shared(KEY_T local_kvs[MORTON_SORT_KVS_PER_THREAD])
+store_keyvals_to_shared(KEY_T local_kvs[TU_MORTON_KEYS_PER_THREAD])
 {
    uint32_t idx = gl_LocalInvocationID.x;
-   for (uint32_t i = 0; i < MORTON_SORT_KVS_PER_THREAD; ++i) {
-      uint32_t iter_idx = idx * MORTON_SORT_KVS_PER_THREAD + i;
+   for (uint32_t i = 0; i < TU_MORTON_KEYS_PER_THREAD; ++i) {
+      uint32_t iter_idx = idx * TU_MORTON_KEYS_PER_THREAD + i;
       shared_kvs[iter_idx] = local_kvs[i];
    }
 }
@@ -250,7 +235,7 @@ find_first_src_elem(uint32_t src_a_start, uint32_t src_a_len, uint32_t src_b_sta
                     uint32_t first_dst_elem, bool global, KEY_REF src)
 {
    /* This thread handles elements
-    * [first_dst_elem..first_dst_elem+MORTON_SORT_KVS_PER_THREAD], but previous threads
+    * [first_dst_elem..first_dst_elem+TU_MORTON_KEYS_PER_THREAD], but previous threads
     * may have anywhere from 0 to `first_dst_elem` elements out of A in their
     * respective segments.
     */
@@ -306,11 +291,11 @@ find_first_src_elem(uint32_t src_a_start, uint32_t src_a_len, uint32_t src_b_sta
 }
 
 void
-merge_shared_kv_list(out KEY_T local_kvs[MORTON_SORT_KVS_PER_THREAD], uint32_t dst_threads_per_list,
+merge_shared_kv_list(out KEY_T local_kvs[TU_MORTON_KEYS_PER_THREAD], uint32_t dst_threads_per_list,
                      uint32_t src_a_start, uint32_t src_a_len, uint32_t src_b_start, uint32_t src_b_len)
 {
    uint32_t dst_thread_index_in_list = gl_LocalInvocationID.x % dst_threads_per_list;
-   uint32_t first_dst_elem = dst_thread_index_in_list * MORTON_SORT_KVS_PER_THREAD;
+   uint32_t first_dst_elem = dst_thread_index_in_list * TU_MORTON_KEYS_PER_THREAD;
 
    if (first_dst_elem >= src_a_len + src_b_len)
       return;
@@ -328,7 +313,7 @@ merge_shared_kv_list(out KEY_T local_kvs[MORTON_SORT_KVS_PER_THREAD], uint32_t d
    KEY_T a_key = shared_kvs[src_a_start + first_a_index];
    KEY_T b_key = shared_kvs[src_b_start + first_b_index];
 
-   for (uint32_t i = 0; i < MORTON_SORT_KVS_PER_THREAD; ++i) {
+   for (uint32_t i = 0; i < TU_MORTON_KEYS_PER_THREAD; ++i) {
       if (first_dst_elem + i >= src_a_len + src_b_len)
          break;
 
@@ -353,66 +338,57 @@ merge_shared_kv_list(out KEY_T local_kvs[MORTON_SORT_KVS_PER_THREAD], uint32_t d
 }
 
 void
-subgroup_bitonic_merge(inout KEY_T local_kvs[MORTON_SORT_KVS_PER_THREAD])
+sort_local_pair(inout KEY_T first, inout KEY_T second, bool descending)
 {
-   /* Keep the bitonic network in loops instead of manually unrolling every
-    * power-of-two width.  Also use the XOR shuffle intrinsic directly instead
-    * of a general shuffle with an invocation-dependent index: the latter has
-    * to be lowered to a loop of dynamically-uniform shuffles on ir3, which
-    * bloats the shader and spills heavily.  Here the lane mask is uniform, so
-    * it maps to a single shfl.xor instruction.
-    */
-   uint32_t input_base = gl_SubgroupInvocationID.x * MORTON_SORT_KVS_PER_THREAD;
-   uint32_t max_width = gl_SubgroupSize * MORTON_SORT_KVS_PER_THREAD;
-
-   for (uint32_t dst_width = 2; dst_width <= max_width; dst_width <<= 1) {
-      for (uint32_t delta = dst_width >> 1; delta >= 1; delta >>= 1) {
-         KEY_T new_local_kvs[MORTON_SORT_KVS_PER_THREAD];
-         for (uint32_t i = 0; i < MORTON_SORT_KVS_PER_THREAD; ++i) {
-            new_local_kvs[i] = local_kvs[i];
-         }
-
-         for (uint32_t i = 0; i < MORTON_SORT_KVS_PER_THREAD; ++i) {
-            KEY_T test_kv;
-            uint32_t input_idx = input_base + i;
-            if (delta >= MORTON_SORT_KVS_PER_THREAD) {
-               test_kv = KEY_SUBGROUP_SHUFFLE_XOR(local_kvs[i],
-                                                  delta / MORTON_SORT_KVS_PER_THREAD);
-            } else {
-               test_kv = local_kvs[i ^ delta];
-            }
-
-            bool flip_comparator = (input_idx & dst_width) != 0;
-            if ((input_idx & delta) != 0)
-               flip_comparator = !flip_comparator;
-
-            bool comparator;
-            if (flip_comparator)
-               comparator = KEY_COMPARE_GT(test_kv, local_kvs[i]);
-            else
-               comparator = KEY_COMPARE(test_kv, local_kvs[i]);
-
-            if (comparator)
-               new_local_kvs[i] = test_kv;
-            else
-               new_local_kvs[i] = local_kvs[i];
-         }
-         for (uint32_t i = 0; i < MORTON_SORT_KVS_PER_THREAD; ++i) {
-            local_kvs[i] = new_local_kvs[i];
-         }
-      }
+   bool swap = descending ? KEY_COMPARE(first, second) : KEY_COMPARE(second, first);
+   if (swap) {
+      KEY_T temporary = first;
+      first = second;
+      second = temporary;
    }
 }
 
+KEY_T
+compare_subgroup_key(KEY_T key, uint32_t distance, bool descending)
+{
+   KEY_T other = KEY_SUBGROUP_SHUFFLE_XOR(key, distance);
+   bool take_other = descending ? KEY_COMPARE(key, other) : KEY_COMPARE(other, key);
+   return take_other ? other : key;
+}
+
+void
+subgroup_bitonic_merge(inout KEY_T local_kvs[TU_MORTON_KEYS_PER_THREAD])
+{
+   /* Keep the two keys per lane in registers. Every stage ends with a
+    * distance-one exchange within the lane; only the preceding steps
+    * exchange keys between lanes.
+    */
+   uint32_t lane = gl_SubgroupInvocationID.x;
+   KEY_T first = local_kvs[0];
+   KEY_T second = local_kvs[1];
+   sort_local_pair(first, second, (lane & 1u) != 0);
+   for (uint32_t width = 2; width <= gl_SubgroupSize; width <<= 1) {
+      bool descending = (lane & width) != 0;
+      for (uint32_t distance = width >> 1; distance != 0; distance >>= 1) {
+         bool reverse = descending != ((lane & distance) != 0);
+         first = compare_subgroup_key(first, distance, reverse);
+         second = compare_subgroup_key(second, distance, reverse);
+      }
+      sort_local_pair(first, second, descending);
+   }
+   local_kvs[0] = first;
+   local_kvs[1] = second;
+}
+
 /* Merges two lists of list_length keyvals into one list_length * 2-long list.
- * Each thread cooperatively handles MORTON_SORT_KVS_PER_THREAD elements of the
+ * Each thread cooperatively handles TU_MORTON_KEYS_PER_THREAD elements of the
  * destination list.
  */
 void
-intra_wg_merge(inout KEY_T local_kvs[MORTON_SORT_KVS_PER_THREAD], uint32_t dst_threads_per_list)
+intra_wg_merge(inout KEY_T local_kvs[TU_MORTON_KEYS_PER_THREAD], uint32_t dst_threads_per_list)
 {
    uint32_t src_threads_per_list = dst_threads_per_list / 2;
-   uint32_t src_list_len = src_threads_per_list * MORTON_SORT_KVS_PER_THREAD;
+   uint32_t src_list_len = src_threads_per_list * TU_MORTON_KEYS_PER_THREAD;
 
    uint32_t list_index = gl_LocalInvocationID.x / dst_threads_per_list;
 
@@ -477,7 +453,7 @@ per_wg_merge(uint32_t kv_count, uint32_t wg_id, uint32_t dst_wgs_per_list, KEY_R
    uint32_t merge_a_len = next_a_index - first_a_index;
    uint32_t merge_b_len = next_b_index - first_b_index;
 
-   KEY_T local_kvs[MORTON_SORT_KVS_PER_THREAD];
+   KEY_T local_kvs[TU_MORTON_KEYS_PER_THREAD];
    load_keyvals_split(local_kvs, src, src_a_start + first_a_index, merge_a_len, src_b_start + first_b_index,
                       merge_b_len);
 
@@ -523,17 +499,17 @@ main()
          barrier();
       }
 
-      KEY_T local_kvs[MORTON_SORT_KVS_PER_THREAD];
+      KEY_T local_kvs[TU_MORTON_KEYS_PER_THREAD];
       uint32_t wg_base = cur_wg_id * KEYVALS_PER_WG;
-      uint32_t base = wg_base + gl_LocalInvocationID.x * MORTON_SORT_KVS_PER_THREAD;
-      if (base + MORTON_SORT_KVS_PER_THREAD <= kv_count) {
-         for (uint32_t i = 0; i < MORTON_SORT_KVS_PER_THREAD; ++i) {
+      uint32_t base = wg_base + gl_LocalInvocationID.x * TU_MORTON_KEYS_PER_THREAD;
+      if (base + TU_MORTON_KEYS_PER_THREAD <= kv_count) {
+         for (uint32_t i = 0; i < TU_MORTON_KEYS_PER_THREAD; ++i) {
             uint32_t id_index = base + i;
             uint32_t id = DEREF(INDEX(uint32_t, args.ids_even, id_index));
             local_kvs[i] = GET_KEY(args.header, args.bvh, id);
          }
       } else {
-         for (uint32_t i = 0; i < MORTON_SORT_KVS_PER_THREAD; ++i) {
+         for (uint32_t i = 0; i < TU_MORTON_KEYS_PER_THREAD; ++i) {
             uint32_t id_index = base + i;
             if (id_index < kv_count) {
                uint32_t id = DEREF(INDEX(uint32_t, args.ids_even, id_index));
