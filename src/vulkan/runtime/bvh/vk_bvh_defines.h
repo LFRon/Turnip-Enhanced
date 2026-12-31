@@ -125,6 +125,9 @@ struct vk_ir_box_node {
    vk_ir_node base;
    uint32_t children[2];
    uint32_t bvh_offset;
+   /* With VK_BUILD_FLAG_STORE_BOX_AREA, holds the float half surface area
+    * instead of the propagated cull flags.
+    */
    uint32_t flags;
 };
 
@@ -436,7 +439,8 @@ TYPE(vk_prefix_scan_partition, 4);
 #define VK_BUILD_FLAG_PROPAGATE_CULL_FLAGS (1 << 1)
 #define VK_BUILD_FLAG_64BIT_KEYS (1 << 2)
 #define VK_BUILD_FLAG_HAS_QUADS (1 << 3)
-#define VK_BUILD_FLAG_COUNT 4
+#define VK_BUILD_FLAG_STORE_BOX_AREA (1 << 4)
+#define VK_BUILD_FLAG_COUNT 5
 
 #define VK_LEAF_BUILD_FLAGS (VK_BUILD_FLAG_ALWAYS_ACTIVE | VK_BUILD_FLAG_PROPAGATE_CULL_FLAGS | \
                              VK_BUILD_FLAG_HAS_QUADS)
@@ -483,7 +487,7 @@ struct lbvh_main_args {
    uint32_t internal_node_base;
 };
 
-#define VK_LBVH_GENERATE_IR_BUILD_FLAGS (VK_BUILD_FLAG_PROPAGATE_CULL_FLAGS)
+#define VK_LBVH_GENERATE_IR_BUILD_FLAGS (VK_BUILD_FLAG_PROPAGATE_CULL_FLAGS | VK_BUILD_FLAG_STORE_BOX_AREA)
 
 struct lbvh_generate_ir_args {
    VOID_REF bvh;
@@ -494,7 +498,7 @@ struct lbvh_generate_ir_args {
 
 #define PLOC_WORKGROUP_SIZE 1024
 
-#define VK_PLOC_BUILD_FLAGS (VK_BUILD_FLAG_PROPAGATE_CULL_FLAGS | VK_BUILD_FLAG_64BIT_KEYS)
+#define VK_PLOC_BUILD_FLAGS (VK_BUILD_FLAG_PROPAGATE_CULL_FLAGS | VK_BUILD_FLAG_64BIT_KEYS | VK_BUILD_FLAG_STORE_BOX_AREA)
 
 struct ploc_args {
    VOID_REF bvh;
@@ -505,7 +509,7 @@ struct ploc_args {
    uint32_t internal_node_offset;
 };
 
-#define VK_HPLOC_BUILD_FLAGS (VK_BUILD_FLAG_PROPAGATE_CULL_FLAGS | VK_BUILD_FLAG_64BIT_KEYS)
+#define VK_HPLOC_BUILD_FLAGS (VK_BUILD_FLAG_PROPAGATE_CULL_FLAGS | VK_BUILD_FLAG_64BIT_KEYS | VK_BUILD_FLAG_STORE_BOX_AREA)
 
 struct hploc_args {
    REF(vk_ir_header) header;

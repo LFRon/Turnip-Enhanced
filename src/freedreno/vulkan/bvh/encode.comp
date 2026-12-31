@@ -372,11 +372,9 @@ main()
             if (ir_id_to_type(children[i]) != vk_ir_node_internal)
                continue;
 
-            vk_aabb bounds =
-               DEREF(REF(vk_ir_node)OFFSET(args.intermediate_bvh,
-                                           ir_id_to_offset(children[i]))).aabb;
-
-            float surface_area = aabb_half_surface_area(bounds);
+            REF(vk_ir_box_node) child =
+               REF(vk_ir_box_node)OFFSET(args.intermediate_bvh, ir_id_to_offset(children[i]));
+            float surface_area = uintBitsToFloat(DEREF(child).flags);
             if (surface_area > largest_surface_area) {
                largest_surface_area = surface_area;
                collapsed_child_index = i;

@@ -125,7 +125,9 @@ main(void)
       node_value.bvh_offset = VK_UNKNOWN_BVH_OFFSET;
       node_value.children = children;
 
-      if (VK_TEST_BUILD_FLAG_PROPAGATE_CULL_FLAGS)
+      if (VK_TEST_BUILD_FLAG_STORE_BOX_AREA)
+         node_value.flags = floatBitsToUint(aabb_half_surface_area(bounds));
+      else if (VK_TEST_BUILD_FLAG_PROPAGATE_CULL_FLAGS)
          node_value.flags = flags;
 
       DEREF(node) = node_value;

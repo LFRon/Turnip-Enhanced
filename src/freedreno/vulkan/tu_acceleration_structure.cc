@@ -165,6 +165,11 @@ static void
 tu_get_build_config(VkDevice device,
                     struct vk_acceleration_structure_build_state *state)
 {
+   /* The encoder revisits the same candidates while widening a binary box.
+    * Compute their area when the builder already has the bounds live.
+    */
+   state->config.build_flags |= VK_BUILD_FLAG_STORE_BOX_AREA;
+
    /* Match RADV's TLAS build policy: use the hierarchical PLOC variant with
     * 64-bit Morton keys so large instance sets do not lose clustering
     * precision.  Keep the default PLOC/LBVH choice for fast builds and for

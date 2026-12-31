@@ -94,7 +94,9 @@ main(void)
       DEREF(node).children[0] = child_id;
       DEREF(node).children[1] = VK_BVH_INVALID_NODE;
       DEREF(node).bvh_offset = VK_UNKNOWN_BVH_OFFSET;
-      if (VK_TEST_BUILD_FLAG_PROPAGATE_CULL_FLAGS && active_leaf_count > 0)
+      if (VK_TEST_BUILD_FLAG_STORE_BOX_AREA)
+         DEREF(node).flags = floatBitsToUint(aabb_half_surface_area(child.aabb));
+      else if (VK_TEST_BUILD_FLAG_PROPAGATE_CULL_FLAGS && active_leaf_count > 0)
          DEREF(node).flags = fetch_child_flags(args.bvh, child_id);
 
       return;
@@ -226,7 +228,9 @@ main(void)
                      DEREF(node).children[0] = node_id;
                      DEREF(node).children[1] = other_node_id;
                      DEREF(node).bvh_offset = VK_UNKNOWN_BVH_OFFSET;
-                     if (VK_TEST_BUILD_FLAG_PROPAGATE_CULL_FLAGS) {
+                     if (VK_TEST_BUILD_FLAG_STORE_BOX_AREA)
+                        DEREF(node).flags = floatBitsToUint(aabb_half_surface_area(shared_bounds));
+                     else if (VK_TEST_BUILD_FLAG_PROPAGATE_CULL_FLAGS) {
                         DEREF(node).flags = fetch_child_flags(args.bvh, node_id) & fetch_child_flags(args.bvh, other_node_id);
                      }
 

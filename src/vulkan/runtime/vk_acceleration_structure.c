@@ -249,6 +249,8 @@ vk_acceleration_structure_build_state_init(struct vk_acceleration_structure_buil
       state->config.build_flags |= VK_BUILD_FLAG_ALWAYS_ACTIVE;
    if (args->propagate_cull_flags)
       state->config.build_flags |= VK_BUILD_FLAG_PROPAGATE_CULL_FLAGS;
+   assert(!(state->config.build_flags & VK_BUILD_FLAG_STORE_BOX_AREA) ||
+          !(state->config.build_flags & VK_BUILD_FLAG_PROPAGATE_CULL_FLAGS));
    if (state->config.u64_keys)
       state->config.build_flags |= VK_BUILD_FLAG_64BIT_KEYS;
    if (state->config.late_pair_compression)
